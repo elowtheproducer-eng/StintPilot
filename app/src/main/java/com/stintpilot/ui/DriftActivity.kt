@@ -308,7 +308,8 @@ class DriftActivity : ComponentActivity() {
 
     private fun stopSessionLog() {
         inputLoop.stintLog = null
-        stopSessionLog()
+        stintLog?.stop()
+        stintLog = null
         logRecording = false
     }
 

@@ -47,14 +47,14 @@ class AllGamesAssistTest {
         b.putFloat(15, 10.7f)
         b.put(27, 0.toByte())
         val trailer = 29
-        b.putFloat(trailer + 16, wheelSpeeds)
-        b.putFloat(trailer + 20, wheelSpeeds)
-        b.putFloat(trailer + 24, wheelSpeeds)
-        b.putFloat(trailer + 28, wheelSpeeds)
-        b.putFloat(trailer + 32, -0.05f)
-        b.putFloat(trailer + 36, -0.05f)
-        b.putFloat(trailer + 40, ratioFL)
-        b.putFloat(trailer + 44, -0.05f)
+        b.putFloat(trailer + 48, wheelSpeeds)
+        b.putFloat(trailer + 52, wheelSpeeds)
+        b.putFloat(trailer + 56, wheelSpeeds)
+        b.putFloat(trailer + 60, wheelSpeeds)
+        b.putFloat(trailer + 64, -0.05f)
+        b.putFloat(trailer + 68, -0.05f)
+        b.putFloat(trailer + 72, ratioFL)
+        b.putFloat(trailer + 76, -0.05f)
         return b.array()
     }
 

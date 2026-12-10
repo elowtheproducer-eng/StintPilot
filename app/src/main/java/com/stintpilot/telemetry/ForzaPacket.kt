@@ -264,7 +264,6 @@ object ForzaPacket {
     fun parse(buf: ByteArray, length: Int, out: ForzaTelemetry): Int {
         val len = if (length > buf.size) buf.size else length
         if (len < ForzaOffsets.MIN_CORE_BYTES) return BAD_LENGTH
-        out.accX = 0f; out.accY = 0f; out.accZ = 0f // only the Forza layout fills these
 
         // 1. Codemasters / EA F1 (2019..2030): first two bytes are m_packetFormat (uint16 LE)
         val maybeF1Format = u16(buf, 0, len)
@@ -393,14 +392,23 @@ object ForzaPacket {
                 out.roll = f32(buf, base + 56, len)
 
                 if (format <= 2022) {
-                    val trailer = headerBytes + F1_MAX_CARS * F1_MOTION_CAR_BYTES
-                    if (trailer + 68 <= len) {
-                        out.wheelSpeedRL = f32(buf, trailer + 16, len)
-                        out.wheelSpeedRR = f32(buf, trailer + 20, len)
-                        out.wheelSpeedFL = f32(buf, trailer + 24, len)
-                        out.wheelSpeedFR = f32(buf, trailer + 28, len)
-                        out.angVelY = f32(buf, trailer + 64, len)
-                        fillRatiosFromWheelSpeed(out)
+                    val cars = if (format == 2019) 20 else F1_MAX_CARS
+                    val trailer = headerBytes + cars * F1_MOTION_CAR_BYTES
+                    if (trailer + 100 <= len) {
+                        out.wheelSpeedRL = f32(buf, trailer + 48, len)
+                        out.wheelSpeedRR = f32(buf, trailer + 52, len)
+                        out.wheelSpeedFL = f32(buf, trailer + 56, len)
+                        out.wheelSpeedFR = f32(buf, trailer + 60, len)
+                        val rRL = f32(buf, trailer + 64, len)
+                        val rRR = f32(buf, trailer + 68, len)
+                        val rFL = f32(buf, trailer + 72, len)
+                        val rFR = f32(buf, trailer + 76, len)
+                        if (rRL != 0f || rRR != 0f || rFL != 0f || rFR != 0f) {
+                            out.ratioRL = rRL; out.ratioRR = rRR; out.ratioFL = rFL; out.ratioFR = rFR
+                        } else {
+                            fillRatiosFromWheelSpeed(out)
+                        }
+                        out.angVelY = f32(buf, trailer + 96, len)
                     }
                 }
                 return OK
@@ -430,23 +438,23 @@ object ForzaPacket {
         if (packetId == F1_PACKET_MOTION_EX && format >= 2023) {
             val trailer = headerBytes
             if (trailer + 152 <= len) {
-                out.wheelSpeedRL = f32(buf, trailer + 16, len)
-                out.wheelSpeedRR = f32(buf, trailer + 20, len)
-                out.wheelSpeedFL = f32(buf, trailer + 24, len)
-                out.wheelSpeedFR = f32(buf, trailer + 28, len)
-                val rRL = f32(buf, trailer + 32, len)
-                val rRR = f32(buf, trailer + 36, len)
-                val rFL = f32(buf, trailer + 40, len)
-                val rFR = f32(buf, trailer + 44, len)
+                out.wheelSpeedRL = f32(buf, trailer + 48, len)
+                out.wheelSpeedRR = f32(buf, trailer + 52, len)
+                out.wheelSpeedFL = f32(buf, trailer + 56, len)
+                out.wheelSpeedFR = f32(buf, trailer + 60, len)
+                val rRL = f32(buf, trailer + 64, len)
+                val rRR = f32(buf, trailer + 68, len)
+                val rFL = f32(buf, trailer + 72, len)
+                val rFR = f32(buf, trailer + 76, len)
                 if (rRL != 0f || rRR != 0f || rFL != 0f || rFR != 0f) {
                     out.ratioRL = rRL; out.ratioRR = rRR; out.ratioFL = rFL; out.ratioFR = rFR
                 } else {
                     fillRatiosFromWheelSpeed(out)
                 }
-                out.slipRL = f32(buf, trailer + 48, len)
-                out.slipRR = f32(buf, trailer + 52, len)
-                out.slipFL = f32(buf, trailer + 56, len)
-                out.slipFR = f32(buf, trailer + 60, len)
+                out.slipRL = f32(buf, trailer + 80, len)
+                out.slipRR = f32(buf, trailer + 84, len)
+                out.slipFL = f32(buf, trailer + 88, len)
+                out.slipFR = f32(buf, trailer + 92, len)
                 out.angVelY = f32(buf, trailer + 148, len)
                 return OK
             }
