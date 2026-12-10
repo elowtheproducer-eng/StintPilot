@@ -400,7 +400,6 @@ internal fun AssistSettingsSection(
             }
         }
 
-        SettingToggle("Record CSV log", panel.recording, true) { on -> onRecordToggle(on) }
         if (panel.recording || panel.logPath.isNotEmpty()) {
             Mono(panel.logPath.ifEmpty { "(starting)" }, Muted)
             if (panel.recording) Mono("dropped rows: ${panel.logDropped}", Muted)

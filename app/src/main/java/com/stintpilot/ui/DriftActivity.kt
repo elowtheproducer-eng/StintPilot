@@ -1,5 +1,6 @@
 package com.stintpilot.ui
 
+import androidx.compose.ui.Modifier
 import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
@@ -164,6 +165,7 @@ class DriftActivity : ComponentActivity() {
                 surfaceVariant = Color(0xFF1C232E)
             )
             MaterialTheme(colorScheme = colorScheme) {
+                androidx.compose.foundation.layout.Box {
                 DriftOverlayScreen(
                     telemetry = telemetry,
                     linkStatus = linkStatus,
@@ -181,6 +183,8 @@ class DriftActivity : ComponentActivity() {
                         Thread { telemetryReceiver.selfTest(ips) }.start()
                     }
                 )
+                StintControls(stintHub, Modifier.align(androidx.compose.ui.Alignment.TopCenter))
+                }
             }
         }
 

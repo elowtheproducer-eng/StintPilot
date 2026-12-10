@@ -142,6 +142,12 @@ class DriftInputLoop(
             val assistOn = tuning.assist.mode == AssistMode.ASSIST
             val latestTelemetry = telemetryReceiver?.latest
             var stintPacket: ForzaTelemetry? = null
+            if (stintHub.resetRequested) {
+                stintHub.resetRequested = false
+                stintTracker.reset()
+                lastStintSeq = -1L // re-baseline from the current frame
+                stintLog?.event("manual stint reset")
+            }
             if (latestTelemetry != null && latestTelemetry.seq != lastStintSeq) {
                 lastStintSeq = latestTelemetry.seq
                 stintTracker.update(latestTelemetry)

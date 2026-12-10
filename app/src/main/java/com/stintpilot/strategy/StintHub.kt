@@ -16,6 +16,9 @@ class StintHub {
     /** Online flag reported by the game: [SessionGuard.NET_UNKNOWN] / NET_OFFLINE / NET_ONLINE. */
     @Volatile var gameNetFlag: Int = SessionGuard.NET_UNKNOWN
 
+    /** Set by the UI Reset button, consumed by the input loop. */
+    @Volatile var resetRequested: Boolean = false
+
     private var lastPublishNs = 0L
 
     /** Input thread only. Recomputes and publishes at most 10 times a second. */

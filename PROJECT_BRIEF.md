@@ -27,3 +27,14 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 Forza Data Out: sled block identical across titles; dash block shifted +12 bytes in Horizon; Forza Motorsport 2023 is
 331 bytes and adds tire wear (4 floats at 311) and track ordinal at 327. Forza sends no online flag. EA F1 session
 packet does (networkGame), not parsed yet.
+
+## Stint reset and voice bank (owner instruction)
+- Prominent manual Reset for tire falloff and fuel calculators: clears stint baselines and restarts from the current live frame.
+- Voice Builder: generates every spoken word/phrase/sentence the app uses (e.g. "tire falloff window" when telemetry shows it).
+  TTS provider (Speechify etc.) and API key are chosen/entered in the UI at runtime; never needs a rebuild.
+- Build Voice Bank and Rebuild Voice Bank buttons; audio saved locally.
+- Bank lives in a user-selected folder, independent of app version/package storage (a v1 bank works in v9).
+  On select/load, scan against this version's manifest and offer to generate only missing lines.
+- No drift recorder: this app is not for drifting.
+- Ship only new and changed files, in a zip that pastes over the repo.
+- Label every zip by section: StintPilot-section<N>.zip (the stint reset and voice bank delivery is section 3).
