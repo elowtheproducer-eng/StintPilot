@@ -266,40 +266,6 @@ private fun TelemetryDialog(
                     }) { Text("Apply") }
                     OutlinedButton(onClick = onSelfTest) { Text("Self-Test") }
                 }
-                HorizontalDivider()
-
-                // ---- 4. Trigger Input & Output 100% Calibration ----
-                Text("Trigger 100% Calibration", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "Throttle: Pad ${(liveRawRt * 100).toInt()}% -> Xbox ${(liveOutRt * 100).toInt()}% -> Game ${(liveGameRt * 100).toInt()}%",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    "Brake: Pad ${(liveRawLt * 100).toInt()}% -> Xbox ${(liveOutLt * 100).toInt()}% -> Game ${(liveGameLt * 100).toInt()}%",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                SliderRow("Throttle Input 100% Point", throttleInMax, 0.50f..1.00f, "${(throttleInMax * 100).toInt()}%") {
-                    throttleInMax = it; pushSlidersToSettings()
-                }
-                SliderRow(
-                    "Throttle Out (Game Sees at Full)",
-                    throttleOutMax,
-                    0.50f..1.00f,
-                    String.format(Locale.US, "%d%% (%.2fx)", (throttleOutMax * 100).toInt(), 1f / throttleOutMax.coerceAtLeast(0.5f))
-                ) {
-                    throttleOutMax = it; pushSlidersToSettings()
-                }
-                SliderRow("Brake Input 100% Point", brakeInMax, 0.50f..1.00f, "${(brakeInMax * 100).toInt()}%") {
-                    brakeInMax = it; pushSlidersToSettings()
-                }
-                SliderRow(
-                    "Brake Out (Game Sees at Full)",
-                    brakeOutMax,
-                    0.50f..1.00f,
-                    String.format(Locale.US, "%d%% (%.2fx)", (brakeOutMax * 100).toInt(), 1f / brakeOutMax.coerceAtLeast(0.5f))
-                ) {
-                    brakeOutMax = it; pushSlidersToSettings()
-                }
             }
         }
     )
@@ -648,6 +614,41 @@ private fun SettingsAndProfilesDialog(
                             fuelRamp = it; pushSlidersToSettings()
                         }
                     }
+                }
+
+                HorizontalDivider()
+
+                // ---- 4. Trigger Input & Output 100% Calibration ----
+                Text("Trigger 100% Calibration", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Throttle: Pad ${(liveRawRt * 100).toInt()}% -> Xbox ${(liveOutRt * 100).toInt()}% -> Game ${(liveGameRt * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Brake: Pad ${(liveRawLt * 100).toInt()}% -> Xbox ${(liveOutLt * 100).toInt()}% -> Game ${(liveGameLt * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                SliderRow("Throttle Input 100% Point", throttleInMax, 0.50f..1.00f, "${(throttleInMax * 100).toInt()}%") {
+                    throttleInMax = it; pushSlidersToSettings()
+                }
+                SliderRow(
+                    "Throttle Out (Game Sees at Full)",
+                    throttleOutMax,
+                    0.50f..1.00f,
+                    String.format(Locale.US, "%d%% (%.2fx)", (throttleOutMax * 100).toInt(), 1f / throttleOutMax.coerceAtLeast(0.5f))
+                ) {
+                    throttleOutMax = it; pushSlidersToSettings()
+                }
+                SliderRow("Brake Input 100% Point", brakeInMax, 0.50f..1.00f, "${(brakeInMax * 100).toInt()}%") {
+                    brakeInMax = it; pushSlidersToSettings()
+                }
+                SliderRow(
+                    "Brake Out (Game Sees at Full)",
+                    brakeOutMax,
+                    0.50f..1.00f,
+                    String.format(Locale.US, "%d%% (%.2fx)", (brakeOutMax * 100).toInt(), 1f / brakeOutMax.coerceAtLeast(0.5f))
+                ) {
+                    brakeOutMax = it; pushSlidersToSettings()
                 }
             }
         }
