@@ -9,8 +9,9 @@ Folder: `Downloads/StintPilot/`. Two files per session, same timestamp:
   the pad's left stick X and triggers, the button mask, whether the tick was sent to the Xbox, and the live
   forecast (mode, fuel-out lap, tire cliff lap, limiter, pit-by lap, confidence).
 - `stintpilot_events_<stamp>.log`: `#` header lines (device, version, session guard), then `<wall_ms> <text>` lines:
-  `lap_done`, `refuel detected`, `new tires detected`, `session restart detected`, `mode=`, `settings {json}`,
-  `session_guard ...`, and a final `log closing packets_written=N packets_dropped=M`.
+  `lap_done` (includes `wear_delta_pct`), `refuel detected`, `new tires detected`, `session restart detected`,
+  `manual stint reset`, `profile reloaded game=...`, `learned_mult game=... mode=... fuel_mult=... wear_mult=...`,
+  `mode=`, `settings {json}`, `session_guard ...`, and a final `log closing packets_written=N packets_dropped=M`.
 
 `packets_dropped` should be 0. A non-zero value means the writer fell behind and rows are missing.
 Online/offline: logged as `game_net=` inside `session_guard` (Forza: always "not reported").

@@ -6,12 +6,17 @@ import com.stintpilot.assist.AssistMode
 import com.stintpilot.assist.AssistOutput
 import com.stintpilot.assist.AssistStyle
 import com.stintpilot.assist.GameSteerModel
+import com.stintpilot.assist.PedalEngine
+import com.stintpilot.assist.PedalShaping
 import com.stintpilot.assist.AssistTelemetry
 import com.stintpilot.assist.SteerEstimator
 import com.stintpilot.assist.StickShaper
 import com.stintpilot.assist.TelemetryLogger
 import com.stintpilot.audio.CenterClickAudio
 import com.stintpilot.strategy.ForzaTelemetryCopy
+import com.stintpilot.strategy.GameProfileStore
+import com.stintpilot.strategy.GameProfiles
+import com.stintpilot.strategy.SessionGuard
 import com.stintpilot.strategy.LapSummary
 import com.stintpilot.strategy.PacketRow
 import com.stintpilot.strategy.StintHub
@@ -43,7 +48,9 @@ class DriftInputLoop(
     /** Forecast hand-off to the UI plus the mode / single-player state. */
     val stintHub: StintHub = StintHub(),
     /** Always-on session log; null when no sink could be opened. */
-    private val stintLog: StintSessionLog? = null
+    private val stintLog: StintSessionLog? = null,
+    private val profileStore: GameProfileStore? = null,
+    private val onProfileStoreUpdated: (() -> Unit)? = null
 ) {
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
@@ -57,17 +64,29 @@ class DriftInputLoop(
     private val steerEstimator = SteerEstimator()
     /** Counter-steer only: learns the game's real steering response and closes the loop on it. */
     val gameSteerModel = GameSteerModel()
+    val pedalEngine = PedalEngine()
     /** Stint engine: tire-falloff and fuel-out predictions. Fed once per new telemetry packet. */
-    val stintTracker = StintTracker().also { tr ->
-        if (stintLog != null) tr.listener = object : StintListener {
+    val stintTracker = StintTracker(
+        profileResolver = { kind -> profileStore?.effectiveProfile(kind) ?: GameProfiles.forKind(kind) }
+    ).also { tr ->
+        tr.listener = object : StintListener {
             override fun onLap(summary: LapSummary) {
-                stintLog.event(
+                stintLog?.event(
                     "lap_done lap=${summary.lap} time_s=${summary.lapTimeS} dist_m=${summary.distanceM} " +
                         "fuel_used_pct=${summary.fuelUsedPct} wear_worst_pct=${summary.wearEndWorstPct} " +
-                        "fuel_clean=${summary.fuelClean} tire_clean=${summary.tireClean} counted=${summary.counted}"
+                        "wear_delta_pct=${summary.wearDeltaPct} fuel_clean=${summary.fuelClean} " +
+                        "tire_clean=${summary.tireClean} counted=${summary.counted}"
                 )
+                if (profileStore != null && profileStore.learner.recordLap(tr.profile.id, stintHub.mode, summary)) {
+                    stintLog?.event(
+                        "learned_mult game=${tr.profile.id} mode=${stintHub.mode.name} " +
+                            "fuel_mult=${profileStore.learner.fuelMult(tr.profile.id, stintHub.mode)} " +
+                            "wear_mult=${profileStore.learner.wearMult(tr.profile.id, stintHub.mode)}"
+                    )
+                    onProfileStoreUpdated?.invoke()
+                }
             }
-            override fun onEvent(text: String) = stintLog.event(text)
+            override fun onEvent(text: String) { stintLog?.event(text) }
         }
     }
     private var lastStintSeq = -1L
@@ -142,9 +161,15 @@ class DriftInputLoop(
             val assistOn = tuning.assist.mode == AssistMode.ASSIST
             val latestTelemetry = telemetryReceiver?.latest
             var stintPacket: ForzaTelemetry? = null
+            if (stintHub.profileReloadRequested) {
+                stintHub.profileReloadRequested = false
+                stintTracker.refreshProfile()
+                stintLog?.event("profile reloaded game=${stintTracker.profile.id}")
+            }
             if (stintHub.resetRequested) {
                 stintHub.resetRequested = false
                 stintTracker.reset()
+                pedalEngine.reset()
                 lastStintSeq = -1L // re-baseline from the current frame
                 stintLog?.event("manual stint reset")
             }
@@ -153,7 +178,7 @@ class DriftInputLoop(
                 stintTracker.update(latestTelemetry)
                 stintPacket = latestTelemetry
             }
-            stintHub.publishIfDue(stintTracker, nowNs)
+            stintHub.publishIfDue(stintTracker, nowNs, profileStore)
             if (stintLog != null) {
                 val m = stintHub.mode
                 if (m !== lastStintMode) { lastStintMode = m; stintLog.event("mode=${m.name}") }
@@ -214,10 +239,29 @@ class DriftInputLoop(
                 steerOut = driftEngine.outputValue
             }
 
-            // Passthrough all non-steering inputs unchanged; substitute only steering axis
+            // Passthrough buttons; modulate brake (LT) and throttle (RT) via PedalEngine when allowed
+            val spAllowed = SessionGuard.assistsAllowed(stintHub.singlePlayerConfirmed, stintHub.gameNetFlag)
+            val pedalTelemetryFresh = latestTelemetry != null && latestTelemetry.raceOn != 0 &&
+                latestTelemetry.rxNs != 0L && (nowNs - latestTelemetry.rxNs) < 250_000_000L
+            val activeMode = stintHub.mode
+            pedalEngine.tick(
+                rawBrake = physicalPad.lt,
+                rawThrottle = physicalPad.rt,
+                rawSteer = rawSteerX,
+                dtSec = dtSec,
+                t = latestTelemetry,
+                telemetryFresh = pedalTelemetryFresh,
+                enabled = spAllowed && tuning.assist.pedalAssistEnabled,
+                strength = tuning.assist.pedalStrength,
+                shaping = PedalShaping(
+                    brakePeakMult = activeMode.brakePeakMult,
+                    throttleRampPerSec = activeMode.throttleRampPerSec,
+                    throttlePeakMult = activeMode.throttlePeakMult
+                )
+            )
             mergedState.buttons = physicalPad.buttonMask
-            mergedState.lt = physicalPad.lt
-            mergedState.rt = physicalPad.rt
+            mergedState.lt = pedalEngine.brakeOut
+            mergedState.rt = pedalEngine.throttleOut
             when (tuning.steeringStick) {
                 SteeringStick.LEFT_X -> {
                     mergedState.lx = steerOut

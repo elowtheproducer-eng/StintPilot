@@ -10,8 +10,16 @@
 5. **Forecasts re-anchor to the live wear reading** every call.
 6. **Log folder.** Section 2 added an always-on session log in `Downloads/StintPilot/` (two files per session:
    packets CSV and events log). The older drift CSV recorder still exists and only runs while its toggle is on.
-7. **Threading.** The input thread owns the tracker. The UI reads only the immutable `StintForecast` from
-   `StintHub` (published at 10 Hz). The log writer runs on its own thread behind a bounded queue and never blocks
-   the input loop: packets are dropped and counted if it falls behind, events wait up to 20 ms.
+7. **Threading.** The input thread owns `StintTracker` and `PedalEngine`. The UI reads only the immutable
+   `StintForecast` from `StintHub` (published at 10 Hz). The log writer runs on its own thread behind a bounded
+   queue and never blocks the input loop: packets are dropped and counted if it falls behind, events wait up to 20 ms.
 8. **Single-player flag is never persisted**: it is false after every launch by design.
-   immutable snapshot hand-off so the UI never reads half-updated state.
+9. **Voice Bank storage (Section 3).** `VoiceBank` uses Android Storage Access Framework (`OpenDocumentTree`) so
+   the user's chosen folder survives app upgrades/reinstalls and scans against `VoiceLines.all` to generate only
+   missing lines.
+10. **Pedal Engine & Mode Shaping (Sections 3-4).** `PedalEngine` is strictly gated by `SessionGuard.assistsAllowed`:
+    when unconfirmed or online, triggers pass straight through unchanged. Throttle ramp limiting in `TIRE_SAVE` and
+    `FUEL_SAVE` only limits upward rate—lifting off the throttle is always instant.
+11. **Learned Mode Multipliers (Section 4).** `ModeMultiplierLearner` keeps the `StrategyMode` prior multipliers until
+    at least 1 clean `PUSH` baseline lap and 2 clean mode laps are recorded for that game, then blends EWMA ratios
+    clamped to `0.55..1.15` and persists them via `ProfilePrefs`.

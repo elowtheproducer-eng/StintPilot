@@ -18,14 +18,19 @@ class StintHub {
 
     /** Set by the UI Reset button, consumed by the input loop. */
     @Volatile var resetRequested: Boolean = false
+    /** Set when per-game profile overrides change in the UI. */
+    @Volatile var profileReloadRequested: Boolean = false
 
     private var lastPublishNs = 0L
 
     /** Input thread only. Recomputes and publishes at most 10 times a second. */
-    fun publishIfDue(tracker: StintTracker, nowNs: Long) {
+    fun publishIfDue(tracker: StintTracker, nowNs: Long, profileStore: GameProfileStore? = null) {
         if (nowNs - lastPublishNs < PUBLISH_INTERVAL_NS) return
         lastPublishNs = nowNs
-        forecast = tracker.forecast(mode)
+        val id = tracker.profile.id
+        val fMult = profileStore?.learner?.fuelMult(id, mode) ?: mode.fuelBurnMult
+        val wMult = profileStore?.learner?.wearMult(id, mode) ?: mode.tireWearMult
+        forecast = tracker.forecast(mode, fMult, wMult)
     }
 
     fun guardVerdict(): SessionGuard.Verdict = SessionGuard.check(singlePlayerConfirmed, gameNetFlag)

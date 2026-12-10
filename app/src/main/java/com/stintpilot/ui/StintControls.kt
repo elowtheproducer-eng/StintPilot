@@ -15,17 +15,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.stintpilot.settings.ProfilePrefs
+import com.stintpilot.strategy.GameProfiles
 import com.stintpilot.strategy.StintHub
+import com.stintpilot.strategy.StrategyMode
 import com.stintpilot.voice.*
 import kotlinx.coroutines.*
+import java.util.Locale
 
-/** Reset button, voice builder dialog and live callouts. */
+/** Reset button, voice builder dialog, per-game profile overrides dialog, and live callouts. */
 @Composable
 fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("voice", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
+    var profilesOpen by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(prefs.getString("folder", null)) }
     var provider by remember { mutableStateOf(TtsProvider.valueOf(prefs.getString("provider", "SPEECHIFY")!!)) }
     var key by remember { mutableStateOf(prefs.getString("key_${provider.name}", "")!!) }
@@ -108,6 +113,7 @@ fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
     Row(modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { hub.resetRequested = true; play("stint_reset") }) { Text("RESET STINT") }
         OutlinedButton(onClick = { open = true }) { Text("Voice") }
+        OutlinedButton(onClick = { profilesOpen = true }) { Text("Profiles") }
     }
 
     if (open) AlertDialog(
@@ -132,6 +138,102 @@ fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
                 Text(status)
                 Button(enabled = !busy, onClick = { build(false) }) { Text("Build Voice Bank (missing only)") }
                 OutlinedButton(enabled = !busy, onClick = { build(true) }) { Text("Rebuild Voice Bank (all)") }
+            }
+        }
+    )
+
+    if (profilesOpen) {
+        GameProfileDialog(
+            hub = hub,
+            onDismiss = { profilesOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun GameProfileDialog(hub: StintHub, onDismiss: () -> Unit) {
+    val store = ProfilePrefs.store
+    var selectedId by remember { mutableStateOf(GameProfiles.FORZA_MOTORSPORT.id) }
+    var reloadTick by remember { mutableStateOf(0) }
+    val eff = remember(selectedId, reloadTick) {
+        synchronized(ProfilePrefs.lock) { store.effectiveProfileById(selectedId) }
+    }
+    var cliffText by remember(selectedId, reloadTick) { mutableStateOf(String.format(Locale.US, "%.2f", eff.tireCliffWear)) }
+    var deadText by remember(selectedId, reloadTick) { mutableStateOf(String.format(Locale.US, "%.2f", eff.tireDeadWear)) }
+    var priorText by remember(selectedId, reloadTick) { mutableStateOf(String.format(Locale.US, "%.2f", eff.tireCurvePrior)) }
+    var reserveText by remember(selectedId, reloadTick) { mutableStateOf(String.format(Locale.US, "%.2f", eff.fuelReserve)) }
+    var msg by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Game Profiles & Learned Modes") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    GameProfiles.all.forEach { gp ->
+                        TextButton(onClick = { selectedId = gp.id; msg = "" }) {
+                            Text(if (gp.id == selectedId) "● ${gp.name}" else gp.name)
+                        }
+                    }
+                }
+                OutlinedTextField(cliffText, { cliffText = it }, label = { Text("Tire cliff wear (0.10..0.99)") }, singleLine = true)
+                OutlinedTextField(deadText, { deadText = it }, label = { Text("Tire dead wear (cliff..1.00)") }, singleLine = true)
+                OutlinedTextField(priorText, { priorText = it }, label = { Text("Tire curve prior (0..0.50)") }, singleLine = true)
+                OutlinedTextField(reserveText, { reserveText = it }, label = { Text("Fuel reserve (0..0.25)") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val c = cliffText.toFloatOrNull() ?: eff.tireCliffWear
+                        val d = deadText.toFloatOrNull() ?: eff.tireDeadWear
+                        val p = priorText.toFloatOrNull() ?: eff.tireCurvePrior
+                        val r = reserveText.toFloatOrNull() ?: eff.fuelReserve
+                        synchronized(ProfilePrefs.lock) {
+                            store.setOverride(selectedId, c, d, p, r)
+                        }
+                        ProfilePrefs.save()
+                        hub.profileReloadRequested = true
+                        reloadTick++
+                        msg = "Saved profile overrides."
+                    }) { Text("Save") }
+                    OutlinedButton(onClick = {
+                        synchronized(ProfilePrefs.lock) {
+                            store.clearOverride(selectedId)
+                        }
+                        ProfilePrefs.save()
+                        hub.profileReloadRequested = true
+                        reloadTick++
+                        msg = "Reset to defaults."
+                    }) { Text("Reset Defaults") }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Learned Mode Multipliers", style = MaterialTheme.typography.labelLarge)
+                StrategyMode.values().forEach { m ->
+                    var fm = m.fuelBurnMult
+                    var wm = m.tireWearMult
+                    var fs = 0
+                    var ws = 0
+                    synchronized(ProfilePrefs.lock) {
+                        fm = store.learner.fuelMult(selectedId, m)
+                        wm = store.learner.wearMult(selectedId, m)
+                        fs = store.learner.fuelSampleCount(selectedId, m)
+                        ws = store.learner.wearSampleCount(selectedId, m)
+                    }
+                    Text(
+                        String.format(
+                            Locale.US,
+                            "%s: fuel=%.2fx (%d) wear=%.2fx (%d)",
+                            m.label, fm, fs, wm, ws
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                OutlinedButton(onClick = {
+                    synchronized(ProfilePrefs.lock) { store.learner.clearGame(selectedId) }
+                    ProfilePrefs.save()
+                    reloadTick++
+                    msg = "Cleared learned multipliers."
+                }) { Text("Clear Learned Data") }
+                if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall)
             }
         }
     )

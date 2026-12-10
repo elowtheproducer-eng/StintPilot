@@ -1,9 +1,11 @@
 # StintPilot progress
 
-Updated after every section. Each section ships: updated ZIP, updated .md files, a state that builds.
+**LLM instructions:** See `INSTRUCTIONS.md`.
+**Maintenance rule:** All `.md` files in the repo (`INSTRUCTIONS.md`, `PROJECT_BRIEF.md`, `PROGRESS.md`, `README.md`, `docs/*.md`) must always be updated and maintained after every section.
+**Build/Test rule:** Write and update unit tests for every feature, but **never** run `./gradlew`, `kotlinc`, `mvn`, or any local build/compile/test-runner commands—CI runs on GitHub Actions.
 
 ## Done
-### Section 1 - Foundation and stint engine (this zip)
+### Section 1 - Foundation and stint engine
 - [x] Rename DriftMode to StintPilot (package, manifest, theme, JNI class path, CI artifact, log folder)
 - [x] Legacy DriftMode docs moved to `docs/legacy-driftmode/`
 - [x] Telemetry model + parser extended (fuel, lap, distance, lap times, tire wear, slip ratio, wheel speed,
@@ -12,28 +14,46 @@ Updated after every section. Each section ships: updated ZIP, updated .md files,
 - [x] `strategy/StintTracker`: clean-lap detection, fuel burn EWMA, quadratic tire wear fit, live re-anchoring,
       tire-cliff lap / fuel-out lap / pit-by lap, mode what-ifs, pit-stop and restart handling
 - [x] `strategy/SessionGuard`: single-player interlock
-- [x] 12 new unit tests (verified locally with kotlinc 2.1.0; Android/Gradle parts verified only by CI)
-- [x] Tracker wired into `DriftInputLoop` (4 lines)
+- [x] 12 new unit tests
+- [x] Tracker wired into `DriftInputLoop`
 
-### Section 2 - Data path and always-on logging (this zip)
+### Section 2 - Data path and always-on logging
 - [x] `StintHub`: immutable forecast snapshot published at 10 Hz, selected mode, single-player confirm flag, game net flag
 - [x] `StintSessionLog`: always-on packet CSV (every parsed field, pad inputs, live forecast) + events log
       (laps, refuel / new tires / restart, mode and settings changes, session guard state, closing counts)
 - [x] `StintTracker` listener (lap summaries and pit/restart events)
 - [x] `util/StintLogSink`: opens both files in `Downloads/StintPilot/` (falls back to app files dir)
 - [x] Wired in `DriftActivity` (opens on screen start, closes on leave) and `DriftInputLoop`
-- [x] 4 new unit tests (16 strategy tests total pass locally)
+- [x] 4 new unit tests (16 strategy tests total)
 - [ ] DEFERRED: F1 status/damage/lap/session packets (needs a real hex sample, offsets not guessed)
 - [x] `PROJECT_BRIEF.md` added so the zip alone is enough to continue
 
+### Section 3 - Stint reset, voice bank, and pedal engine (completed)
+- [x] Prominent manual `RESET STINT` in `ui/StintControls.kt` + `StintHub.resetRequested` + `DriftInputLoop` re-baseline
+- [x] `voice/VoiceBank.kt` (`VoiceLines` manifest, `TtsProvider` for Speechify / ElevenLabs / OpenAI, SAF folder scan & save)
+- [x] Voice Builder dialog and live callouts (`tire_falloff_window`, `fuel_low`, `box_this_lap`, `stint_reset`) in `StintControls.kt`
+- [x] `assist/PedalEngine.kt`: surgical, zero-allocation brake-lock prevention (slip ratio + wheel speed vs vehicle speed),
+      trail-brake awareness, throttle traction control (rear slip + combined slip), active spin detection (`beta`, `betaDot`,
+      `angVelY`) with progressive throttle management, and understeer detection from steering + front vs rear slip
+- [x] `AssistTuning` extended with `pedalAssistEnabled` and `pedalStrength`
+- [x] Wired `PedalEngine` into `DriftInputLoop` gated by `SessionGuard.assistsAllowed`
+- [x] Unit tests in `PedalEngineTest.kt` and `ModeAndProfileStoreTest.kt` (voice manifest)
+
+### Section 4 - Modes and profiles (completed)
+- [x] `StrategyMode` + `PedalShaping`: Tire Save (`0.92x` brake peak, `3.5/s` throttle ramp, `0.96x` throttle peak) and
+      Fuel Save (`0.95x` brake peak, `2.8/s` throttle ramp, `0.88x` throttle peak) shaping in `PedalEngine`
+- [x] `strategy/GameProfileStore.kt`: pure Kotlin, JSON-serializable per-game overrides (`tireCliffWear`, `tireDeadWear`,
+      `tireCurvePrior`, `fuelReserve`)
+- [x] `strategy/ModeMultiplierLearner.kt`: EWMA learning of per-game `StrategyMode` fuel & tire multipliers relative to
+      `PUSH` from clean completed laps (`LapSummary.wearDeltaPct`)
+- [x] `settings/ProfilePrefs.kt`: Android `SharedPreferences` persistence for `GameProfileStore`
+- [x] `StintTracker` + `StintHub` + `DriftInputLoop` + `DriftActivity` wired to resolve profile overrides and apply learned multipliers
+- [x] In-app `GameProfileDialog` in `ui/StintControls.kt` to edit/reset per-game profile overrides and inspect/clear learned multipliers
+- [x] Unit tests in `PedalEngineTest.kt` and `ModeAndProfileStoreTest.kt`
+
 ## Remaining
-- [ ] **Section 3 - Pedal engine** (next): brake-lock prevention from slip ratio + wheel speed, throttle traction from
-      rear slip / combined slip / yaw, spin detection and throttle management, trail-brake aware, steering
-      telemetry used to spot understeer
-- [ ] **Section 4 - Modes and profiles**: Tire Save / Fuel Save shaping of brake peak and throttle ramp, per-game
-      profile storage, learned mode multipliers
-- [ ] **Section 5 - UI**: race HUD, large mid-race mode cards, minimal toggles, forecast card, single-player confirm
-- [ ] **Section 6 - Retire drift code and tune from logs**: remove hold-wheel/counter-steer paths, CI hardening
+- [ ] **Section 5 - UI** (next): race HUD, large mid-race mode cards, minimal toggles, forecast card, single-player confirm
+- [ ] **Section 6 - Retire drift code and tune from logs**: remove hold-wheel/counter-steer paths and drift recorder, CI hardening
 
 ## Needs your input / real data
 - A log or hex dump from Forza Motorsport with tires worn, to confirm the wear scale (0 = new, 1 = worn assumed)

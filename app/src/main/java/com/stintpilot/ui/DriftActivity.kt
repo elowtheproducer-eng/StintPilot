@@ -40,6 +40,7 @@ import com.stintpilot.input.VibrationReport
 import com.stintpilot.input.WebRtcInputTransportSink
 import com.stintpilot.latency.OsHints
 import com.stintpilot.settings.DriftSettings
+import com.stintpilot.settings.ProfilePrefs
 import com.stintpilot.settings.ResolutionTier
 import com.stintpilot.stream.HomeConsoleSource
 import com.stintpilot.stream.PeerManager
@@ -91,6 +92,7 @@ class DriftActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DriftSettings.init(this)
+        ProfilePrefs.init(this)
 
         // Let Compose see the cutout / gesture insets so the HUD is laid out inside the safe area
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -127,7 +129,9 @@ class DriftActivity : ComponentActivity() {
             assistTelemetry = assistTelemetry,
             telemetryLogger = telemetryLogger,
             stintHub = stintHub,
-            stintLog = stintLog
+            stintLog = stintLog,
+            profileStore = ProfilePrefs.store,
+            onProfileStoreUpdated = { ProfilePrefs.save() }
         )
         // Forza "Data Out" listener: runs from the start so the chip / debug screen can be checked
         // before any steering is changed. The overlay restarts it when the port setting changes.

@@ -55,7 +55,10 @@ data class AssistTuning(
     val csFullStickOverride: Boolean = false, // old behaviour: full stick / flick pulls the assist back
     val csCatchBase: Float = 0.30f,        // 0..1 share of the assist's counter-steer that is always on (1 = old always-on)
     val csCatchSens: Float = 1.0f,         // 0.5..3 how early a growing / deep slide switches the full catch on
-    val csTuneVersion: Int = CS_TUNE_VERSION // bumps when defaults are retuned; older saves get the new ones
+    val csTuneVersion: Int = CS_TUNE_VERSION, // bumps when defaults are retuned; older saves get the new ones
+    // ---- StintPilot Pedal Engine (Section 3) ----
+    val pedalAssistEnabled: Boolean = true,
+    val pedalStrength: Float = 1.0f
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("mode", mode.name)
@@ -93,6 +96,8 @@ data class AssistTuning(
         put("csCatchBase", csCatchBase.toDouble())
         put("csCatchSens", csCatchSens.toDouble())
         put("csTuneVersion", csTuneVersion)
+        put("pedalAssistEnabled", pedalAssistEnabled)
+        put("pedalStrength", pedalStrength.toDouble())
     }
 
     companion object {
@@ -172,7 +177,9 @@ data class AssistTuning(
                 csFullStickOverride = obj.optBoolean("csFullStickOverride", false),
                 csCatchBase = if (old) 0.30f else f(obj, "csCatchBase", 0.30f, 0f, 1f),
                 csCatchSens = f(obj, "csCatchSens", 1.0f, 0.5f, 3f),
-                csTuneVersion = CS_TUNE_VERSION
+                csTuneVersion = CS_TUNE_VERSION,
+                pedalAssistEnabled = obj.optBoolean("pedalAssistEnabled", true),
+                pedalStrength = f(obj, "pedalStrength", 1.0f, 0f, 1f)
             )
         }
     }
