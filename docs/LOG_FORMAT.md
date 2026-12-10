@@ -21,3 +21,5 @@ the single-player switch as a changed `session_guard ...` line, and the Pedal as
 (`pedalAssistEnabled`).
 
 `StintSessionLog.event(...)` is strictly non-blocking (`queue.offer` with no wait) so log backpressure can never delay throttle, brake, or steering packets.
+
+Analyze recorded sessions with `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_events_<stamp>.log]`.

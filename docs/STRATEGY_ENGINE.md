@@ -69,3 +69,6 @@ and `AssistTuning.pedalAssistEnabled`:
 
 Headline priority: box this lap, fuel low, tires at the cliff, watch fuel, watch tires, pit window next lap, stint ok.
 Unknown or unsupported values show a dash and stay neutral grey, never red.
+
+## Log-driven tuning (`tools/analyze_log.py`)
+Run `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_events_<stamp>.log]` to inspect per-lap fuel burn, worst-tire wear, brake-lock / rear-spin rates, and suggested `GameProfile` overrides.

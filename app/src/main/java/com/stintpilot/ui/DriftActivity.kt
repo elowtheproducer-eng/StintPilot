@@ -1,37 +1,32 @@
 package com.stintpilot.ui
 
-import androidx.compose.ui.Modifier
-import android.content.ContentValues
 import android.content.Context
-import android.os.Environment
-import android.provider.MediaStore
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.SystemClock
-import android.widget.Toast
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
-import com.stintpilot.assist.AssistTelemetry
-import com.stintpilot.assist.TelemetryLogger
-import com.stintpilot.audio.CenterClickAudio
 import com.stintpilot.auth.XboxAuth
-import com.stintpilot.input.DriftEngine
 import com.stintpilot.input.DriftInputLoop
-import com.stintpilot.input.DriftTelemetry
 import com.stintpilot.input.InputChannel
 import com.stintpilot.input.PhysicalPad
 import com.stintpilot.input.RumbleOutput
@@ -48,10 +43,7 @@ import com.stintpilot.stream.StreamSession
 import com.stintpilot.telemetry.NetInfo
 import com.stintpilot.telemetry.TelemetryReceiver
 import com.stintpilot.util.Diag
-import java.text.SimpleDateFormat
 import java.util.concurrent.Executors
-import java.util.Date
-import java.util.Locale
 
 class DriftActivity : ComponentActivity() {
     companion object {
@@ -64,14 +56,9 @@ class DriftActivity : ComponentActivity() {
     }
 
     private lateinit var osHints: OsHints
-    private lateinit var clickAudio: CenterClickAudio
-    private lateinit var driftEngine: DriftEngine
-    private lateinit var telemetry: DriftTelemetry
     private lateinit var physicalPad: PhysicalPad
     private lateinit var inputLoop: DriftInputLoop
     private val telemetryReceiver = TelemetryReceiver()
-    private val assistTelemetry = AssistTelemetry()
-    private val telemetryLogger = TelemetryLogger()
     private val stintHub = com.stintpilot.strategy.StintHub()
     private var stintLog: com.stintpilot.strategy.StintSessionLog? = null
     @Volatile private var stintLogPath: String = ""
@@ -94,7 +81,6 @@ class DriftActivity : ComponentActivity() {
         DriftSettings.init(this)
         ProfilePrefs.init(this)
 
-        // Let Compose see the cutout / gesture insets so the HUD is laid out inside the safe area
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val lp = window.attributes
@@ -104,14 +90,8 @@ class DriftActivity : ComponentActivity() {
         osHints = OsHints(this)
         osHints.applyAll()
 
-        clickAudio = CenterClickAudio().apply { init() }
         rumble = RumbleOutput(this)
-        driftEngine = DriftEngine()
-        telemetry = DriftTelemetry()
-        physicalPad = PhysicalPad(
-            snapKeyCodeProvider = { DriftSettings.tuning.snapButton.keyCode },
-            onSnapTriggered = { inputLoop.requestSnap() }
-        )
+        physicalPad = PhysicalPad()
         // Always-on session log (Downloads/StintPilot). Opened before the loop so the first packet is captured.
         com.stintpilot.util.StintLogSink.open(this, "single_player_guard=" + stintHub.guardText() + "\n")?.let { (log, path) ->
             stintLog = log
@@ -121,20 +101,14 @@ class DriftActivity : ComponentActivity() {
         }
         inputLoop = DriftInputLoop(
             physicalPad = physicalPad,
-            driftEngine = driftEngine,
-            telemetry = telemetry,
-            clickAudio = clickAudio,
             inputChannelProvider = { inputChannel },
             telemetryReceiver = telemetryReceiver,
-            assistTelemetry = assistTelemetry,
-            telemetryLogger = telemetryLogger,
             stintHub = stintHub,
             stintLog = stintLog,
             profileStore = ProfilePrefs.store,
             onProfileStoreUpdated = { ProfilePrefs.saveAsync() }
         )
-        // Forza "Data Out" listener: runs from the start so the chip / debug screen can be checked
-        // before any steering is changed. The overlay restarts it when the port setting changes.
+
         val initPort = DriftSettings.tuning.assist.telemetryPort
         val initIp = DriftSettings.tuning.assist.telemetryBindIp
         telemetryExec.execute { telemetryReceiver.configure(initPort, initIp) }
@@ -149,8 +123,6 @@ class DriftActivity : ComponentActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                // Back gesture / button: a second press within 2 s exits, so a stray edge swipe
-                // mid-drive does not drop the stream. (An open settings drawer closes first, in Compose.)
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastBackMs < 2000L) {
                     leaveDriftMode()
@@ -169,26 +141,23 @@ class DriftActivity : ComponentActivity() {
                 surfaceVariant = Color(0xFF1C232E)
             )
             MaterialTheme(colorScheme = colorScheme) {
-                androidx.compose.foundation.layout.Box {
-                DriftOverlayScreen(
-                    telemetry = telemetry,
-                    linkStatus = linkStatus,
-                    rttMs = rttMs,
-                    practiceMode = practiceMode,
-                    onSnapTouch = { inputLoop.requestSnap() },
-                    onLeave = { leaveDriftMode() },
-                    telemetryReceiver = telemetryReceiver,
-                    assistTelemetry = assistTelemetry,
-                    telemetryLogger = telemetryLogger,
-                    onTelemetryPortChanged = { port, ip -> telemetryExec.execute { telemetryReceiver.configure(port, ip) } },
-                    onRecordToggle = { on -> setRecording(on) },
-                    onSelfTest = {
-                        val ips = com.stintpilot.telemetry.NetInfo.candidates().map { it.ip }
-                        Thread { telemetryReceiver.selfTest(ips) }.start()
-                    }
-                )
-                RaceHud(stintHub)
-                StintControls(stintHub, Modifier.align(androidx.compose.ui.Alignment.TopCenter))
+                Box(Modifier.fillMaxSize()) {
+                    RaceHud(stintHub)
+                    StintControls(
+                        hub = stintHub,
+                        linkStatus = linkStatus,
+                        rttMs = rttMs,
+                        telemetryReceiver = telemetryReceiver,
+                        onTelemetryPortChanged = { port, ip ->
+                            telemetryExec.execute { telemetryReceiver.configure(port, ip) }
+                        },
+                        onSelfTest = {
+                            val ips = NetInfo.candidates().map { it.ip }
+                            Thread { telemetryReceiver.selfTest(ips) }.start()
+                        },
+                        onLeave = { leaveDriftMode() },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
                 }
             }
         }
@@ -246,7 +215,6 @@ class DriftActivity : ComponentActivity() {
         }.start()
     }
 
-    // The stream start, system dialogs and gesture swipes can bring the bars back: hide them again.
     override fun onResume() {
         super.onResume()
         hideSystemBars()
@@ -255,32 +223,6 @@ class DriftActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
-    }
-
-    private fun setRecording(on: Boolean) {
-        if (on) {
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val fileName = "stintpilot_telemetry_$stamp.csv"
-            Thread {
-                val startedViaMediaStore = runCatching {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                        put(MediaStore.Downloads.MIME_TYPE, "text/csv")
-                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/StintPilot")
-                    }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: return@runCatching false
-                    val os = contentResolver.openOutputStream(uri, "w") ?: return@runCatching false
-                    telemetryLogger.startStream("Downloads/StintPilot/$fileName", os) != null
-                }.getOrDefault(false)
-                if (!startedViaMediaStore) {
-                    val dir = getExternalFilesDir(null) ?: filesDir
-                    telemetryLogger.start(dir, stamp)
-                }
-            }.start()
-        } else {
-            Thread { telemetryLogger.stop() }.start()
-        }
     }
 
     private fun hideSystemBars() {
@@ -304,11 +246,6 @@ class DriftActivity : ComponentActivity() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
-    /**
-     * Keeps the UDP listener healthy while the hotspot is switched on/off or changes address:
-     * holds a Wi-Fi multicast lock (some chipsets drop broadcast/multicast UDP without one) and restarts the
-     * listener whenever the phone's set of addresses changes, so no socket stays tied to a dead interface.
-     */
     private fun startNetWatch() {
         runCatching {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -356,14 +293,12 @@ class DriftActivity : ComponentActivity() {
         inputLoop.stop()
         stintLog?.stop()
         stintLog = null
-        telemetryLogger.stop()
         telemetryExec.shutdownNow()
         telemetryReceiver.stop()
         rumble.stop()
         peerManager?.releaseFactory()
         peerManager = null
         osHints.release()
-        clickAudio.release()
         finish()
     }
 
@@ -373,13 +308,11 @@ class DriftActivity : ComponentActivity() {
         inputLoop.stop()
         stintLog?.stop()
         stintLog = null
-        telemetryLogger.stop()
         telemetryExec.shutdownNow()
         telemetryReceiver.stop()
         rumble.stop()
         peerManager?.releaseFactory()
         peerManager = null
         osHints.release()
-        clickAudio.release()
     }
 }

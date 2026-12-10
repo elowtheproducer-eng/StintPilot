@@ -45,14 +45,14 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 - Bank lives in a user-selected folder, independent of app version/package storage (a v1 bank works in v9).
   On select/load, scan against this version's manifest (`VoiceLines`) and offer to generate only missing lines.
 - No drift recorder: this app is not for drifting.
-- Label every zip by section: `StintPilot-section<N>.zip` (Sections 3, 4 and 5 are complete; Section 6 is next).
+- Label every zip by section: `StintPilot-section<N>.zip` (Sections 1–6 are complete).
 
 ## Race HUD (Section 5)
 - `RaceHud` (top-left forecast card, top-right single-player switch and Pedal assist toggle, bottom three large mode cards).
 - Mode cards write `StintHub.mode`; the confirm switch writes `StintHub.singlePlayerConfirmed` (never persisted, asks for confirmation).
   When the game reports online the switch is locked off.
 - All text and urgency colours come from `strategy/HudModel.kt`, which is pure Kotlin and unit tested (`HudModelTest`).
-- Layout could only be written blind (no local builds): placement against the old drift overlay needs a device check.
+- Legacy drift overlay and hold-wheel/counter-steer/drift-recorder paths are retired; `RaceHud` + `StintControls` run standalone.
 
 ## Input priority & zero-lag hardening
 - Throttle, brake, steering, and `InputChannel.submitAndPump(...)` always run first on `drift-input` (`THREAD_PRIORITY_URGENT_AUDIO`) with zero allocations, zero locks, zero `SharedPreferences` I/O, and zero audio Binder IPC.

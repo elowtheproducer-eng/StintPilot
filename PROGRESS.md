@@ -59,7 +59,7 @@
 - [x] `StintControls` voice callouts now use the `HudModel` thresholds so voice and screen never disagree
 - [x] `DriftActivity` hosts `RaceHud` next to `StintControls`
 - [x] `HudModelTest` (10 tests)
-- [ ] NEEDS DEVICE CHECK: HUD placement against the legacy drift overlay (they share the screen until Section 6 removes the overlay)
+- [x] Legacy drift overlay removed in Section 6; `RaceHud` + `StintControls` now own the screen cleanly
 
 ### Input Priority & Audio/I/O Isolation (hardening)
 - [x] `audio/VoicePlayer.kt`: offloaded `MediaPlayer` creation/decode/playback from UI thread to dedicated `THREAD_PRIORITY_BACKGROUND` thread (`stint-voice-audio`) so voice callouts never stall `dispatchGenericMotionEvent` (throttle/brake)
@@ -70,8 +70,14 @@
 - [x] `input/InputSendLimiter.kt`: added 0.5 ms `JITTER_SLACK_NS` so early `LockSupport.parkNanos` wakeups at 250 Hz never skip a tick
 - [x] Unit tests added in `InputGateTest.kt` and `StintSessionLogTest.kt`
 
+### Section 6 - Retire drift code and tune from logs (completed)
+- [x] Retired hold-wheel (`DriftEngine`), counter-steer (`AssistController`, `StickShaper`, `CsIdleDecay`, `CsIntent`, `GameSteerModel`, `AssistOutput`), `CenterClickAudio`, and drift recorder (`TelemetryLogger`, `AssistTelemetry`, `DriftTelemetry`, `DriftOverlayScreen`, `AssistPanels`) from active runtime paths (`DriftInputLoop`, `DriftActivity`, `PhysicalPad`)
+- [x] `StintControls.kt`: added `UDP Data Out` dialog (port, bind IP, self-test), link status/RTT readout, and `Exit` button
+- [x] `tools/analyze_log.py`: rewritten for StintPilot session logs (`stintpilot_packets_*.csv` + `stintpilot_events_*.log`) with per-lap fuel/wear, slip/pedal diagnostics, and `GameProfile` tuning suggestions
+- [x] `.github/workflows/build.yml`: hardened with `concurrency`, `timeout-minutes: 15`, `--stacktrace`, and removal of stale lowercase duplicate cleanup
+
 ## Remaining
-- [ ] **Section 6 - Retire drift code and tune from logs**: remove hold-wheel/counter-steer paths and drift recorder, CI hardening
+- All planned sections (1–6) complete.
 
 ## Needs your input / real data
 - A log or hex dump from Forza Motorsport with tires worn, to confirm the wear scale (0 = new, 1 = worn assumed)

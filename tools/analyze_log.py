@@ -1,163 +1,132 @@
 #!/usr/bin/env python3
-"""StintPilot log analyser. Usage: python tools/analyze_log.py stintpilot_telemetry_XXXX.csv [last_seconds]
+"""StintPilot session log analyser & tuner.
 
-Prints: mode / style / settings changes with the values that changed, likely wall hits (from g-forces
-when the log has them, otherwise from sudden speed loss), and how the game's own steering position
-responded to what the app sent (game deadzone, gain, delay). Works on old (v1) and new (v2) logs.
+Usage:
+    python tools/analyze_log.py stintpilot_packets_XXXX.csv [stintpilot_events_XXXX.log]
+
+Reads the always-on session logs from Downloads/StintPilot/ and prints:
+- Session summary (duration, game, Xbox send rate, event log drops if provided)
+- Per-lap fuel burn and tire wear progression
+- Strategy mode breakdown (PUSH / TIRE_SAVE / FUEL_SAVE)
+- Pedal & slip summary (brake-lock ratio events, rear wheelspin, pad vs game pedal)
+- Suggested GameProfile overrides tuned from observed clean laps
 """
 import sys
 import numpy as np
 import pandas as pd
 
-STYLES = {0: "ANGLE_HOLD", 1: "COUNTERSTEER_ONLY"}
-SETTING_COLS = ["assist_style", "strength", "smoothness", "kff", "kp", "kd", "engage_deg", "max_angle_deg",
-                "max_lock", "stick_deadzone", "output_scale", "output_gamma", "output_inner_dz"]
-# later sections append counter-steer / idle-decay settings; any column starting with cs_ is treated as a setting
-def setting_cols(d):
-    return [c for c in d.columns if c in SETTING_COLS or c.startswith("cs_set_")]
+
+def parse_events(path: str):
+    lines = []
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            raw = raw.strip()
+            if not raw or raw.startswith("#"):
+                continue
+            lines.append(raw)
+    return lines
+
 
 def main():
-    path = sys.argv[1]
-    last = float(sys.argv[2]) if len(sys.argv) > 2 else None
-    d = pd.read_csv(path)
-    d["t"] = (d.time_ms - d.time_ms.iloc[0]) / 1000.0
-    dur = d.t.iloc[-1]
-    print(f"rows {len(d)}  duration {dur:.1f}s  ({dur/60:.1f} min)  v2 columns: {'g_lat' in d.columns}")
-    if last:
-        d = d[d.t >= dur - last]
-        print(f"-- analysing last {last:.0f}s only")
+    if len(sys.argv) < 2:
+        print("Usage: python tools/analyze_log.py stintpilot_packets_XXXX.csv [stintpilot_events_XXXX.log]")
+        sys.exit(1)
 
-    # ---- timeline of mode / settings changes ----
-    print("\n== Timeline ==")
-    print(f"{d.t.iloc[0]:8.1f}s  start: mode={'ASSIST' if d.assist_mode.iloc[0] else 'HOLD_WHEEL'}")
-    mc = d.assist_mode.diff().fillna(0) != 0
-    events = [(r.t, f"mode -> {'ASSIST' if r.assist_mode else 'HOLD_WHEEL'}") for r in d[mc].itertuples()]
-    scols = setting_cols(d)
-    if "settings_changed" in d.columns:
-        prev = d.iloc[0]
-        print("          initial settings: " + ", ".join(
-            f"{c}={STYLES.get(int(prev[c]), prev[c]) if c == 'assist_style' else round(prev[c], 3)}" for c in scols))
-        for idx in d.index[d.settings_changed == 1][1:] if d.settings_changed.iloc[0] == 1 else d.index[d.settings_changed == 1]:
-            row = d.loc[idx]
-            diffs = []
-            for c in scols:
-                if abs(row[c] - prev[c]) > 1e-6:
-                    if c == "assist_style":
-                        diffs.append(f"style {STYLES.get(int(prev[c]))} -> {STYLES.get(int(row[c]))}")
-                    else:
-                        diffs.append(f"{c} {prev[c]:.3f} -> {row[c]:.3f}")
-            events.append((row.t, "settings: " + (", ".join(diffs) or "(non-assist setting)")))
-            prev = row
+    pkt_path = sys.argv[1]
+    ev_path = sys.argv[2] if len(sys.argv) > 2 else None
+
+    d = pd.read_csv(pkt_path)
+    if len(d) == 0:
+        print("Empty packet log.")
+        return
+
+    d["t_s"] = (d["mono_ms"] - d["mono_ms"].iloc[0]) / 1000.0
+    dur = float(d["t_s"].iloc[-1])
+    active = d[d["race_on"] == 1]
+    sent_pct = 100.0 * d["sent_to_xbox"].mean() if "sent_to_xbox" in d.columns else 0.0
+    games = d["game"].unique().tolist()
+    print(f"Rows: {len(d)}  Active (race_on=1): {len(active)}  Duration: {dur:.1f}s ({dur/60:.1f} min)")
+    print(f"Game IDs: {games}  Sent-to-Xbox ticks: {sent_pct:.1f}%")
+
+    if ev_path:
+        ev_lines = parse_events(ev_path)
+        print(f"\n== Events ({len(ev_lines)} lines) ==")
+        for line in ev_lines:
+            if any(k in line for k in ("lap_done", "mode=", "learned_mult", "refuel", "new tires", "log closing", "session_guard")):
+                print(" ", line)
+
+    if len(active) == 0:
+        print("\nNo active race_on=1 packets recorded.")
+        return
+
+    # ---- Mode breakdown ----
+    if "fc_mode" in active.columns:
+        print("\n== Strategy Mode Breakdown ==")
+        counts = active["fc_mode"].value_counts()
+        for mode, cnt in counts.items():
+            pct = 100.0 * cnt / len(active)
+            print(f"  {mode:10s}: {cnt:6d} pkts ({pct:5.1f}%)")
+
+    # ---- Per-lap fuel & tire wear ----
+    active = active.copy()
+    wear_cols = ["wear_fl", "wear_fr", "wear_rl", "wear_rr"]
+    active["worst_wear"] = active[wear_cols].max(axis=1)
+
+    print("\n== Per-Lap Stint Summary ==")
+    laps = sorted(active["lap"].unique())
+    fuel_burns = []
+    wear_deltas = []
+    for lap in laps:
+        sub = active[active["lap"] == lap]
+        if len(sub) < 10:
+            continue
+        f_start, f_end = float(sub["fuel_pct"].iloc[0]), float(sub["fuel_pct"].iloc[-1])
+        w_start, w_end = float(sub["worst_wear"].iloc[0]), float(sub["worst_wear"].iloc[-1])
+        f_burn = max(0.0, f_start - f_end)
+        w_delta = max(0.0, w_end - w_start)
+        if f_burn > 0.05:
+            fuel_burns.append(f_burn)
+        if w_delta > 0.001:
+            wear_deltas.append(w_delta)
+        max_spd = float(sub["speed_ms"].max()) * 3.6
+        print(
+            f"  Lap {int(lap):3d}: pkts={len(sub):5d}  fuel {f_start:5.1f}%->{f_end:5.1f}% (burn {f_burn:4.2f}%)  "
+            f"worst_wear {w_start:.3f}->{w_end:.3f} (+{w_delta:.3f})  max_kmh={max_spd:5.1f}"
+        )
+
+    # ---- Pedal & Slip Diagnostics ----
+    print("\n== Pedal & Slip Diagnostics ==")
+    moving = active[active["speed_ms"] > 5.0]
+    if len(moving) > 0:
+        min_ratio = moving[["ratio_fl", "ratio_fr", "ratio_rl", "ratio_rr"]].min(axis=1)
+        rear_slip = moving[["ratio_rl", "ratio_rr"]].max(axis=1)
+        lock_pkts = int((min_ratio < -0.15).sum())
+        spin_pkts = int((rear_slip > 0.12).sum())
+        braking = moving[moving["pad_lt"] > 0.05]
+        throttle = moving[moving["pad_rt"] > 0.05]
+        print(f"  Moving packets (>5 m/s): {len(moving)}")
+        print(f"  Brake-lock events (slip ratio < -0.15): {lock_pkts} ({100.0 * lock_pkts / len(moving):.2f}%)")
+        print(f"  Rear-spin events  (slip ratio > +0.12): {spin_pkts} ({100.0 * spin_pkts / len(moving):.2f}%)")
+        if len(braking) > 0:
+            print(f"  Avg brake while braking: pad_lt={braking['pad_lt'].mean():.3f}  game_brake={braking['game_brake'].mean()/255:.3f}")
+        if len(throttle) > 0:
+            print(f"  Avg throttle while on gas: pad_rt={throttle['pad_rt'].mean():.3f}  game_accel={throttle['game_accel'].mean()/255:.3f}")
+
+    # ---- Tuning suggestions ----
+    print("\n== Suggested Profile Tuning ==")
+    if fuel_burns:
+        med_burn_frac = float(np.median(fuel_burns)) / 100.0
+        rec_reserve = round(min(0.25, max(0.02, med_burn_frac * 0.5)), 2)
+        print(f"  Median fuel burn/lap: {med_burn_frac*100:.2f}% -> suggested fuelReserve: {rec_reserve:.2f}")
     else:
-        print("          (v1 log: settings not recorded)")
-    for t, e in sorted(events):
-        print(f"{t:8.1f}s  {e}")
+        print("  Not enough fuel burn data to suggest fuelReserve.")
 
-    # ---- impacts ----
-    print("\n== Likely wall / contact hits ==")
-    t = d.t.values
-    hits = []
-    if "g_horiz" in d.columns and d.g_horiz.abs().max() > 0:
-        idx = np.where(d.impact.values == 1)[0]
+    if wear_deltas:
+        med_wear = float(np.median(wear_deltas))
+        print(f"  Median worst-tire wear/lap: {med_wear:.4f} (at current rate, 0.65 cliff in ~{0.65/med_wear:.1f} laps)")
     else:
-        print("(no g-force columns: inferring from speed loss > 6 m/s in 0.25 s, may include rewinds)")
-        s = d.speed_ms.values
-        n = 62
-        idx = np.where(s[n:] - s[:-n] < -6)[0] if len(s) > n else np.array([], int)
-    last_t = -99
-    for i in idx:
-        if t[i] - last_t > 2:
-            hits.append(i)
-            last_t = t[i]
-    for i in hits:
-        r = d.iloc[i]
-        # what the app/stick/game were doing 0.5 s before
-        j = max(0, i - 125)
-        p = d.iloc[j]
-        g = f" g={r.g_horiz:.1f}" if "g_horiz" in d.columns else ""
-        print(f"{r.t:8.1f}s{g} spd {r.speed_ms:4.1f} | 0.5s before: beta {np.degrees(p.beta_rad):6.1f}deg "
-              f"stick {p.raw_stick:+.2f} sent {p.xbox_steer_out:+.2f} game {p.steer/127:+.2f} "
-              f"a {p.a:.2f} latched {int(p.latched)}")
-    print(f"total: {len(hits)}")
-
-    # ---- game steering response ----
-    print("\n== In-game steering vs what the app sent (ASSIST, moving) ==")
-    m = d[(d.assist_mode == 1) & (d.speed_ms > 3)]
-    if len(m) > 500:
-        best, lag = -1, 0
-        for L in range(0, 40):
-            c = np.corrcoef(m.xbox_steer_out.values[:len(m) - L], m.steer.values[L:] / 127)[0, 1]
-            if c > best:
-                best, lag = c, L
-        print(f"best delay {lag} ticks (~{lag*4} ms at 250 Hz), corr {best:.3f}")
-        x = m.xbox_steer_out.values[:len(m) - lag]
-        g = m.steer.values[lag:] / 127 * np.sign(x)
-        tab = pd.Series(g).groupby(pd.cut(np.abs(x), np.arange(0, 1.01, 0.1))).median()
-        for k, v in tab.items():
-            print(f"  sent {k}: game {v:.2f}")
-        dz = np.abs(x)[(np.abs(x) > 0.05) & (np.abs(g) < 0.01)]
-        if len(dz):
-            print(f"  game ignores sent values up to ~{np.percentile(dz, 95):.2f} (game-side deadzone)")
-    lat = d[(d.assist_mode == 1) & (d.latched == 1)]
-    if len(lat):
-        c = lat[lat.raw_stick.abs() < 0.1]
-        print(f"\nLatched & stick centred: {len(c)/250:.0f}s, mean |sent| {c.xbox_steer_out.abs().mean():.2f}, "
-              f"time game steer==0: {100*(c.steer == 0).mean():.0f}%")
-    game_feedback_summary(d)
-
-def intent_summary(m):
-    if "cs_intent" not in m.columns or not len(m):
-        return
-    hz = 250
-    tv = lambda z: np.abs(np.diff(z.values)).sum()
-    print(f"taps: stick movement {tv(m.raw_deadzoned_stick):.0f} -> intent {tv(m.cs_intent):.0f}, "
-          f"tap-hold {(m.cs_tap_holding == 1).sum()/hz:.1f}s, guard active {(m.cs_guard_active == 1).sum()/hz:.1f}s")
-
-
-def game_feedback_summary(d):
-    if "gs_gain" not in d.columns:
-        return
-    m = d[(d.assist_mode == 1) & (d.get("assist_style", 0) == 1)]
-    if not len(m):
-        return
-    print("\n== Counter-steer game-steer feedback ==")
-    last = m.iloc[-1]
-    print(f"learned deadzone {last.gs_deadzone:.3f}  gain {last.gs_gain:.3f}  conf {last.gs_conf:.2f}  "
-          f"steer telemetry alive {int(last.gs_alive)}")
-    w = m[(m.gs_wanted_at_pkt.abs() > 0.05) & (m.gs_conf > 0.9)]
-    if len(w):
-        err = (w.gs_wanted_at_pkt - w.game_steer_norm)
-        print(f"wanted vs actual in-game steer: mean |err| {err.abs().mean():.3f}, "
-              f"trim range {w.gs_trim.min():+.2f}..{w.gs_trim.max():+.2f}")
-    intent_summary(m)
-    if "cs_idle_state" in m.columns:
-        hz = 250
-        st = m.cs_idle_state
-        print(f"idle decay: hold {(st == 1).sum()/hz:.1f}s, decaying {(st == 2).sum()/hz:.1f}s, "
-              f"re-grab {(st == 3).sum()/hz:.1f}s, let-goes {int(((st == 1) & (st.shift() != 1) & (st.shift() != 2)).sum())}")
+        print("  No tire wear progression observed (wear scale may be 0 or unsupported in this title).")
 
 
 if __name__ == "__main__":
     main()
-
-
-def hands_off_report(path):
-    """Round 2: how fast the wheel recentres hands-off, and how much the assist term is steering."""
-    import pandas as pd
-    d = pd.read_csv(path)
-    m = d[(d.latched == 1) & (d.assist_mode == 1)]
-    h = m[m.raw_deadzoned_stick.abs() < 0.05]
-    if not len(h):
-        return
-    print("\n== Hands-off (latched, stick centred) ==")
-    print(f"mean |output| {h.assist_out.abs().mean():.2f} | mean |sent| {h.sent_to_xbox.abs().mean():.2f}")
-    if "cs_catch_gate" in h.columns:
-        print(f"catch gate mean {h.cs_catch_gate.mean():.2f}  (base {h.cs_set_catch_base.mean():.2f}); "
-              f"time gate > 0.8: {(h.cs_catch_gate > 0.8).mean() * 100:.0f}%")
-    print(f"assist scale mean {h.cs_assist_scale.mean():.2f}")
-
-
-if __name__ == "__main__":
-    import sys
-    if len(sys.argv) > 1:
-        hands_off_report(sys.argv[1])

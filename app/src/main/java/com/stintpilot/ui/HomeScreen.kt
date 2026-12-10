@@ -81,7 +81,7 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Latched Virtual Steering Wheel • Low-Latency Xbox Bridge",
+                    text = "Race Strategy & Pedal Assist • Low-Latency Xbox Bridge",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

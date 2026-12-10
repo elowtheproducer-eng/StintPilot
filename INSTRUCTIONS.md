@@ -27,7 +27,7 @@ Read this file first before making any changes to the repository.
 - **Critical input path priority:** On `drift-input`, reading physical inputs, running `PedalEngine` + steering, and `InputChannel.submitAndPump(...)` must always execute first—before any audio triggers, strategy updates, UI snapshots, preferences I/O, or logging.
 - **Real-time input loop (`DriftInputLoop`):** Strategy and assist classes (`com.stintpilot.strategy`, `com.stintpilot.assist`) must be pure Kotlin, zero Android imports, deterministic, and zero-allocation per tick on the input thread.
 - **Surgical feel:** The owner is fast and normally drives with assists off; assists must feel surgical and non-intrusive, never like training wheels.
-- **No drift recorder:** This app is not for drifting; legacy DriftMode paths are scheduled for retirement in Section 6.
+- **No drift recorder:** This app is not for drifting; legacy DriftMode hold-wheel, counter-steer, and drift-recorder paths are retired (Section 6).
 - **Voice Bank independence:** Voice bank audio lives in a user-selected SAF folder independent of app version/package storage.
 - **Engineer proactively:** Do not just obey—if something can be engineered better, do it and explain what changed and why.
 - **HUD reads snapshots only:** UI code reads `StintHub.forecast` (immutable) and writes only `StintHub.mode`, `singlePlayerConfirmed` and the reset / reload request flags. All display text, thresholds and urgency live in `strategy/HudModel.kt` so they stay unit tested and shared with the voice callouts.

@@ -8,7 +8,7 @@ with assists off.
 LLM rules: see **INSTRUCTIONS.md**. Status and plan: see **PROGRESS.md**. Engine details: **docs/STRATEGY_ENGINE.md**. Design decisions and
 what changed versus the original request: **docs/DESIGN_NOTES.md**.
 
-## What exists today (Sections 1-5)
+## What exists today (Sections 1-6)
 - Renamed from DriftMode (package `com.stintpilot`, app name StintPilot, logs to `Downloads/StintPilot/`).
 - Telemetry parser reads fuel, lap number, distance, lap times, tire wear (Forza Motorsport 2023), tire slip
   ratio, wheel speeds, combined slip, RPM, tire temps, power/torque, position and track.
@@ -26,7 +26,7 @@ what changed versus the original request: **docs/DESIGN_NOTES.md**.
   mode cards you can hit mid-race, the single-player confirm switch (with a confirmation dialog) and a Pedal assist toggle.
   Display logic lives in the unit-tested `HudModel`.
 - **Input Priority & Audio/I/O Isolation:** `DriftInputLoop` sends throttle, brake, and steering first every tick; `VoicePlayer`, `CenterClickAudio`, `ProfilePrefs.saveAsync()`, and non-blocking `StintSessionLog` run off the critical input and UI motion-event paths.
-- Legacy DriftMode steering features and overlay remain until Section 6 retirement.
+- **Section 6 (Retire Drift Code & Tune from Logs):** Hold-wheel, counter-steer, center-click, and drift-recorder paths removed from `DriftInputLoop` / `DriftActivity` / `PhysicalPad`; `StintControls` hosts the `UDP Data Out` dialog; `tools/analyze_log.py` analyzes `Downloads/StintPilot/` session logs; CI hardened in `.github/workflows/build.yml`.
 
 ## Building & Contributing
 - GitHub Actions (`.github/workflows/build.yml`): native host tests, JVM unit tests, debug APK (`stintpilot-debug-apk`).

@@ -9,7 +9,7 @@
 4. **Clean-lap filtering.** Pit laps, partial first laps and restarts are excluded from rates.
 5. **Forecasts re-anchor to the live wear reading** every call.
 6. **Log folder.** Section 2 added an always-on session log in `Downloads/StintPilot/` (two files per session:
-   packets CSV and events log). The older drift CSV recorder still exists and only runs while its toggle is on.
+   packets CSV and events log). The legacy drift CSV recorder was retired in Section 6.
 7. **Threading.** The input thread owns `StintTracker` and `PedalEngine`. The UI reads only the immutable
    `StintForecast` from `StintHub` (published at 10 Hz). The log writer runs on its own thread behind a bounded
    queue and never blocks the input loop: packets are dropped and counted if it falls behind, events are also strictly non-blocking (`queue.offer` with no timeout) so the input thread never stalls.
@@ -30,6 +30,5 @@
 14. **Only one toggle on the HUD.** Pedal assist. Everything else stays in the Profiles / settings dialogs so mid-race
     the only things in reach are the three mode cards, the confirm switch and that one toggle.
 15. **Haptic tick on mode change** so a mode switch is felt without looking at the card.
-16. **Known limitation:** the pedal toggle edits `DriftSettings.tuning` directly; if the legacy settings drawer is open
-    at the same moment it can overwrite the change. Goes away when the drawer is retired in Section 6.
+16. **Legacy drawer retired (Section 6):** `DriftOverlayScreen`, `AssistPanels`, `DriftEngine`, `AssistController`, `CenterClickAudio`, and `TelemetryLogger` are retired from active paths; steering passes straight through from `PhysicalPad`.
 17. **Critical input path priority.** `DriftInputLoop` computes steering and `PedalEngine` (using pre-allocated `PedalShaping` constants) and calls `InputChannel.submitAndPump(...)` before any audio trigger, strategy update, UI snapshot, or logging. `VoicePlayer` decodes/plays MP3s on `stint-voice-audio` (background priority) instead of the UI thread, `CenterClickAudio` runs `AudioTrack` IPC on `stint-click-audio`, `ProfilePrefs.saveAsync()` runs off-thread, and `InputSendLimiter` includes 0.5 ms `JITTER_SLACK_NS` to prevent 250 Hz tick skips.

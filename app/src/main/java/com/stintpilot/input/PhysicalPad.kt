@@ -6,14 +6,10 @@ import android.view.MotionEvent
 import kotlin.math.abs
 
 /**
- * Captures physical Bluetooth/USB gamepad events.
- * Supports intercepting a configurable snap keyCode so it triggers Drift Mode center snap
- * without being forwarded to the Xbox.
+ * Captures physical Bluetooth/USB gamepad events and exposes the latest axes, triggers, and
+ * button mask for the 125/250 Hz input loop.
  */
-class PhysicalPad(
-    var snapKeyCodeProvider: () -> Int = { KeyEvent.KEYCODE_BUTTON_THUMBL },
-    var onSnapTriggered: () -> Unit = {}
-) {
+class PhysicalPad {
     @Volatile var buttonMask: Int = 0
         private set
     @Volatile var lx: Float = 0f
@@ -46,16 +42,6 @@ class PhysicalPad(
         if (!isGamepadDevice(event.device)) return false
         controllerConnected = true
         event.device?.name?.let { if (it.isNotBlank()) controllerName = it }
-
-        val snapKey = snapKeyCodeProvider()
-        if (event.keyCode == snapKey) {
-            lastEventMonoNs = System.nanoTime()
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                onSnapTriggered()
-            }
-            // Intercepted: never forwarded to Xbox
-            return true
-        }
 
         val bit = when (event.keyCode) {
             KeyEvent.KEYCODE_BUTTON_A -> GamepadButtons.BTN_A

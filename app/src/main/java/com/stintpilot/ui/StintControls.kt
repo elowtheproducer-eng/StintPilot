@@ -2,36 +2,52 @@ package com.stintpilot.ui
 
 import android.content.Context
 import android.content.Intent
-import com.stintpilot.audio.VoicePlayer
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.stintpilot.audio.VoicePlayer
+import com.stintpilot.settings.DriftSettings
 import com.stintpilot.settings.ProfilePrefs
 import com.stintpilot.strategy.GameProfiles
 import com.stintpilot.strategy.HudModel
 import com.stintpilot.strategy.StintHub
 import com.stintpilot.strategy.StrategyMode
+import com.stintpilot.telemetry.NetInfo
+import com.stintpilot.telemetry.TelemetryReceiver
 import com.stintpilot.voice.*
 import kotlinx.coroutines.*
 import java.util.Locale
 
-/** Reset button, voice builder dialog, per-game profile overrides dialog, and live callouts. */
+/** Top control bar: Reset Stint, Voice Builder, Game Profiles, Telemetry/Link status, Exit, and live voice callouts. */
 @Composable
-fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
+fun StintControls(
+    hub: StintHub,
+    linkStatus: String = "",
+    rttMs: Float = 0f,
+    telemetryReceiver: TelemetryReceiver? = null,
+    onTelemetryPortChanged: ((Int, String) -> Unit)? = null,
+    onSelfTest: (() -> Unit)? = null,
+    onLeave: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("voice", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var profilesOpen by remember { mutableStateOf(false) }
+    var telemetryOpen by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(prefs.getString("folder", null)) }
     var provider by remember { mutableStateOf(TtsProvider.valueOf(prefs.getString("provider", "SPEECHIFY")!!)) }
     var key by remember { mutableStateOf(prefs.getString("key_${provider.name}", "")!!) }
@@ -114,10 +130,27 @@ fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
         }
     }
 
-    Row(modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        modifier.padding(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Button(onClick = { hub.resetRequested = true; play("stint_reset") }) { Text("RESET STINT") }
         OutlinedButton(onClick = { open = true }) { Text("Voice") }
         OutlinedButton(onClick = { profilesOpen = true }) { Text("Profiles") }
+        if (telemetryReceiver != null) {
+            OutlinedButton(onClick = { telemetryOpen = true }) {
+                val pps = telemetryReceiver.packetsPerSec
+                Text(if (pps > 0) "UDP ${pps}Hz" else "UDP")
+            }
+        }
+        if (linkStatus.isNotEmpty()) {
+            val rttText = if (rttMs > 0f) " ${rttMs.toInt()}ms" else ""
+            Text("$linkStatus$rttText", style = MaterialTheme.typography.labelMedium)
+        }
+        if (onLeave != null) {
+            TextButton(onClick = onLeave) { Text("Exit") }
+        }
     }
 
     if (open) AlertDialog(
@@ -152,6 +185,72 @@ fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
             onDismiss = { profilesOpen = false }
         )
     }
+
+    if (telemetryOpen && telemetryReceiver != null) {
+        TelemetryDialog(
+            receiver = telemetryReceiver,
+            onPortChanged = { port, ip -> onTelemetryPortChanged?.invoke(port, ip) },
+            onSelfTest = { onSelfTest?.invoke() },
+            onDismiss = { telemetryOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun TelemetryDialog(
+    receiver: TelemetryReceiver,
+    onPortChanged: (Int, String) -> Unit,
+    onSelfTest: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val init = DriftSettings.tuning.assist
+    var portText by remember { mutableStateOf(init.telemetryPort.toString()) }
+    var ipText by remember { mutableStateOf(init.telemetryBindIp) }
+    val nets = remember { NetInfo.candidates() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("UDP Data Out") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("State: ${receiver.state.name} (${receiver.packetsPerSec} pkt/s)", style = MaterialTheme.typography.bodySmall)
+                if (receiver.errorMessage.isNotBlank()) {
+                    Text("Error: ${receiver.errorMessage}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (nets.isNotEmpty()) {
+                    Text("Phone IPs: ${nets.joinToString { "${it.label}=${it.ip}" }}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (receiver.selfTestResult.isNotBlank()) {
+                    Text("Self-test: ${receiver.selfTestResult}", style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = { portText = it },
+                    label = { Text("UDP Port (default 20440)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                OutlinedTextField(
+                    value = ipText,
+                    onValueChange = { ipText = it },
+                    label = { Text("Bind IP (blank = all)") },
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val p = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: 20440
+                        val ip = ipText.trim()
+                        val cur = DriftSettings.tuning
+                        DriftSettings.tuning = cur.copy(assist = cur.assist.copy(telemetryPort = p, telemetryBindIp = ip))
+                        DriftSettings.save()
+                        onPortChanged(p, ip)
+                    }) { Text("Apply") }
+                    OutlinedButton(onClick = onSelfTest) { Text("Self-Test") }
+                }
+            }
+        }
+    )
 }
 
 @Composable
