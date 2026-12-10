@@ -54,7 +54,7 @@ class StintTrackerTest {
         val f = tr.forecast()
         assertTrue(f.validFuelLaps >= 3)
         // 1.0 fuel, 0.02 reserve, 0.06/lap => 16.3 laps from the start => runs dry on lap 17
-        assertEquals(17, f.fuelOutLap, 1)
+        assertEquals(17f, f.fuelOutLap.toFloat(), 1f)
         assertEquals(0.06f * 100f, f.fuelBurnPctPerLap, 0.5f)
     }
 
@@ -62,7 +62,7 @@ class StintTrackerTest {
         val (tr, _) = runStint(5.5f)
         val f = tr.forecast()
         // wear(k) reaches 0.65 (front-most tire = max) at k ~ 8.7 => lap 9
-        assertEquals(9, f.tireCliffLap, 1)
+        assertEquals(9f, f.tireCliffLap.toFloat(), 1f)
         assertTrue(f.tireCliffLapsLeft > 2f && f.tireCliffLapsLeft < 5f)
         assertEquals(Limiter.TIRES, f.limiter) // tires go before fuel in this setup
         assertTrue(f.pitByLap in 7..9)
