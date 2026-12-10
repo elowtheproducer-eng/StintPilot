@@ -153,4 +153,40 @@ class PedalEngineTest {
         eng.tick(0f, 0f, 0f, 0.01f, t, telemetryFresh = true, enabled = true, shaping = PedalShaping.TIRE_SAVE)
         assertEquals(0f, eng.throttleOut, 1e-5f)
     }
+
+    @Test
+    fun f1StraightLineDoesNotCutThrottleOnKerbOrBump() {
+        val eng = PedalEngine()
+        val t = baseTelemetry(75f).apply {
+            game = GameKind.F1
+            gear = 7
+            accX = 2.0f
+            slipRL = 0.25f
+            slipRR = 0.25f
+            ratioRL = 0.14f
+            ratioRR = 0.14f
+        }
+        for (i in 1..20) {
+            t.seq = i.toLong()
+            eng.tick(0f, 1.0f, 0.02f, 0.008f, t, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+        }
+        assertFalse("Straight-line F1 should not trim throttle on minor bump", eng.throttleTrimmed)
+        assertEquals(1.0f, eng.throttleOut, 1e-4f)
+    }
+
+    @Test
+    fun f1FullLockDropsBrakeAggressivelyToUnlock() {
+        val eng = PedalEngine()
+        val t = baseTelemetry(45f).apply {
+            game = GameKind.F1
+            wheelSpeedFR = 0f
+            ratioFR = -1.0f
+        }
+        for (i in 1..15) {
+            t.seq = i.toLong()
+            eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+        }
+        assertTrue(eng.brakeTrimmed)
+        assertTrue("Expected aggressive unlock < 0.55, got ${eng.brakeOut}", eng.brakeOut < 0.55f)
+    }
 }

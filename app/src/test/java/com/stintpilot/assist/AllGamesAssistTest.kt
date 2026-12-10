@@ -254,4 +254,12 @@ class AllGamesAssistTest {
         assertTrue(f1Low.throttleTrimmed && f1Low.throttleOut < 1.0f)
         assertEquals(1.0f, f1High.throttleOut, 1e-4f)
     }
+
+    @Test
+    fun steeringAssistDefaultsOffAndRoundTrips() {
+        val def = AssistTuning()
+        assertFalse(def.steeringAssistEnabled)
+        val on = AssistTuning(steeringAssistEnabled = true)
+        assertTrue(AssistTuning.fromJson(on.toJson()).steeringAssistEnabled)
+    }
 }

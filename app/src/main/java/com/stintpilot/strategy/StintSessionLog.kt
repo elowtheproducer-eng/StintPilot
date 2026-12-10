@@ -16,7 +16,17 @@ class PacketRow(
     val padLx: Float, val padLt: Float, val padRt: Float,
     val buttons: Int,
     val fc: StintForecast,
-    val sentToXbox: Int
+    val sentToXbox: Int,
+    val outLx: Float = padLx,
+    val outLt: Float = padLt,
+    val outRt: Float = padRt,
+    val outButtons: Int = buttons,
+    val brakeTrimmed: Int = 0,
+    val throttleTrimmed: Int = 0,
+    val spinDetected: Int = 0,
+    val understeerDetected: Int = 0,
+    val trailBraking: Int = 0,
+    val steerAssistOn: Int = 0
 )
 
 /** Immutable copy of the telemetry fields we log (the receiver reuses its buffers). */
@@ -61,7 +71,7 @@ class StintSessionLog(
             "wheel_fl,wheel_fr,wheel_rl,wheel_rr,comb_fl,comb_fr,comb_rl,comb_rr," +
             "slipang_fl,slipang_fr,slipang_rl,slipang_rr,temp_fl,temp_fr,temp_rl,temp_rr," +
             "vx,vz,angvel_y,acc_x,acc_z,power,torque,car_ordinal,track_ordinal,packet_len," +
-            "pad_lx,pad_lt,pad_rt,pad_buttons,sent_to_xbox," +
+            "pad_lx,pad_lt,pad_rt,pad_buttons,out_lx,out_lt,out_rt,out_buttons,brake_trimmed,throttle_trimmed,spin_detected,understeer_detected,trail_braking,steer_assist_on,sent_to_xbox," +
             "fc_mode,fc_lap,fc_progress,fc_fuel_out_lap,fc_fuel_laps_left,fc_burn_pct_lap," +
             "fc_tire_cliff_lap,fc_tire_cliff_laps_left,fc_tire_wear_pct_lap,fc_limiter,fc_pit_by,fc_conf"
     }
@@ -158,7 +168,13 @@ class StintSessionLog(
             .append(',').append(f(t.power)).append(',').append(f(t.torque))
             .append(',').append(t.carOrdinal).append(',').append(t.track).append(',').append(t.packetLength)
         sb.append(',').append(f(r.padLx)).append(',').append(f(r.padLt)).append(',').append(f(r.padRt))
-            .append(',').append(r.buttons).append(',').append(r.sentToXbox)
+            .append(',').append(r.buttons)
+            .append(',').append(f(r.outLx)).append(',').append(f(r.outLt)).append(',').append(f(r.outRt))
+            .append(',').append(r.outButtons)
+            .append(',').append(r.brakeTrimmed).append(',').append(r.throttleTrimmed)
+            .append(',').append(r.spinDetected).append(',').append(r.understeerDetected)
+            .append(',').append(r.trailBraking).append(',').append(r.steerAssistOn)
+            .append(',').append(r.sentToXbox)
         val c = r.fc
         sb.append(',').append(c.mode.name).append(',').append(c.lap).append(',').append(f(c.lapProgress))
             .append(',').append(c.fuelOutLap).append(',').append(f(c.fuelLapsLeft)).append(',').append(f(c.fuelBurnPctPerLap))

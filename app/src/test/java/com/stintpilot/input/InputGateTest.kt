@@ -85,4 +85,21 @@ class InputGateTest {
         val s3 = GamepadState().apply { lt = 0.6f; rt = 0f }
         assertTrue(limiter.shouldSendNow(s3, nowNs = 1_007_500_000L, rateHz = 250))
     }
+
+    @Test
+    fun buttonYTappedReportsPendingUntilHoldExpiresThenReleasesCleanly() {
+        val gate = InputGate()
+        gate.submit(GamepadState().apply { buttons = GamepadButtons.BTN_Y }, 0L)
+        gate.submit(GamepadState().apply { buttons = 0 }, 4_000_000L)
+
+        val first = gate.pollForSend(0L, true, 5_000_000L)
+        assertNotNull(first)
+        assertEquals(GamepadButtons.BTN_Y, first!!.buttons)
+        assertTrue("Active edge hold must keep pendingCount > 0 so release is not delayed", gate.pendingCount() > 0)
+
+        val after = gate.pollForSend(0L, true, 25_000_000L)
+        assertNotNull(after)
+        assertEquals(0, after!!.buttons)
+        assertEquals(0, gate.pendingCount())
+    }
 }

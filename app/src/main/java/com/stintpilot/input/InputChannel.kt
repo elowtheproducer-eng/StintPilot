@@ -98,7 +98,7 @@ class InputGate {
         return scratchOut
     }
 
-    fun pendingCount(): Int = (if (hasPending) 1 else 0) + edgeCount
+    fun pendingCount(): Int = (if (hasPending) 1 else 0) + edgeCount + (if (activeEdgeHoldMask != 0) 1 else 0)
 
     fun reset() {
         latest.clear()
@@ -139,7 +139,7 @@ class InputChannel(
     }
 
     @Synchronized
-    fun submitAndPump(state: GamepadState, nowNs: Long): Boolean {
+    fun submitAndPump(state: GamepadState, nowNs: Long, outSent: GamepadState? = null): Boolean {
         if (!sink.isOpen) return false
         sendClientMetadataIfNeeded()
         gate.submit(state, nowNs)
@@ -154,6 +154,7 @@ class InputChannel(
         val sent = sink.sendBinary(directPacket)
         if (sent) {
             sentPackets.incrementAndGet()
+            outSent?.copyFrom(ready)
         }
         return sent
     }

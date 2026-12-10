@@ -179,9 +179,9 @@ object DriftSettings {
             tuning = DriftTuning(
                 assist = AssistTuning(
                     pedalAssistEnabled = true,
-                    pedalStrength = 0.85f,
-                    brakeAssistScale = 0.85f,
-                    throttleAssistScale = 0.75f
+                    pedalStrength = 1.0f,
+                    brakeAssistScale = 1.0f,
+                    throttleAssistScale = 0.90f
                 )
             )
         ),

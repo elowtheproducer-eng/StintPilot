@@ -10,6 +10,7 @@ import kotlin.math.abs
  * button mask for the 125/250 Hz input loop.
  */
 class PhysicalPad {
+    private val buttonLock = Any()
     @Volatile var buttonMask: Int = 0
         private set
     @Volatile var lx: Float = 0f
@@ -61,13 +62,21 @@ class PhysicalPad {
             KeyEvent.KEYCODE_DPAD_RIGHT -> GamepadButtons.BTN_DPAD_RIGHT
             else -> return false
         }
-        lastEventMonoNs = System.nanoTime()
         if (event.action == KeyEvent.ACTION_DOWN) {
-            buttonMask = buttonMask or bit
+            if (event.repeatCount > 0) return true
+            lastEventMonoNs = System.nanoTime()
+            synchronized(buttonLock) {
+                buttonMask = buttonMask or bit
+            }
+            return true
         } else if (event.action == KeyEvent.ACTION_UP) {
-            buttonMask = buttonMask and bit.inv()
+            lastEventMonoNs = System.nanoTime()
+            synchronized(buttonLock) {
+                buttonMask = buttonMask and bit.inv()
+            }
+            return true
         }
-        return true
+        return false
     }
 
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
@@ -95,15 +104,17 @@ class PhysicalPad {
 
         val hx = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        var hatMask = buttonMask and (
-            GamepadButtons.BTN_DPAD_UP or GamepadButtons.BTN_DPAD_DOWN or
-                GamepadButtons.BTN_DPAD_LEFT or GamepadButtons.BTN_DPAD_RIGHT
-            ).inv()
-        if (hx < -0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_LEFT
-        if (hx > 0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_RIGHT
-        if (hy < -0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_UP
-        if (hy > 0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_DOWN
-        buttonMask = hatMask
+        synchronized(buttonLock) {
+            var hatMask = buttonMask and (
+                GamepadButtons.BTN_DPAD_UP or GamepadButtons.BTN_DPAD_DOWN or
+                    GamepadButtons.BTN_DPAD_LEFT or GamepadButtons.BTN_DPAD_RIGHT
+                ).inv()
+            if (hx < -0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_LEFT
+            if (hx > 0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_RIGHT
+            if (hy < -0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_UP
+            if (hy > 0.5f) hatMask = hatMask or GamepadButtons.BTN_DPAD_DOWN
+            buttonMask = hatMask
+        }
         return true
     }
 

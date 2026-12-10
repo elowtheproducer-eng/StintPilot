@@ -18,6 +18,7 @@ class StintSessionLogTest {
         val log = StintSessionLog(ByteArrayOutputStream(), ByteArrayOutputStream(), "x")
         val cols = StintSessionLog.PACKET_HEADER.split(',').size
         assertEquals(cols, log.formatPacket(row(1)).split(',').size)
+        assertTrue(StintSessionLog.PACKET_HEADER.contains("out_lt,out_rt,out_buttons"))
     }
 
     @Test fun writesPacketsAndEventsAndCountsThem() {

@@ -397,6 +397,7 @@ private fun SettingsAndProfilesDialog(
     var throttleOutMax by remember(active.id, tick) { mutableStateOf(assist.throttleOutputMax) }
     var brakeOutMax by remember(active.id, tick) { mutableStateOf(assist.brakeOutputMax) }
     var carCategory by remember(active.id, tick) { mutableStateOf(assist.carCategory) }
+    var steeringAssist by remember(active.id, tick) { mutableStateOf(assist.steeringAssistEnabled) }
 
     var liveRawRt by remember { mutableStateOf(hub.liveRawRt) }
     var liveOutRt by remember { mutableStateOf(hub.liveOutRt) }
@@ -431,7 +432,8 @@ private fun SettingsAndProfilesDialog(
                     brakeInputMax = brakeInMax,
                     throttleOutputMax = throttleOutMax,
                     brakeOutputMax = brakeOutMax,
-                    carCategory = carCategory
+                    carCategory = carCategory,
+                    steeringAssistEnabled = steeringAssist
                 )
             )
         }
@@ -583,6 +585,23 @@ private fun SettingsAndProfilesDialog(
 
                 // ---- 3. App & Mode Input Sliders ----
                 Text("Input Assist Sliders", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Steering Assist", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            if (steeringAssist) "Active (modifies stick)" else "OFF (100% raw stick passthrough)",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Switch(checked = steeringAssist, onCheckedChange = {
+                        steeringAssist = it
+                        pushSlidersToSettings()
+                    })
+                }
                 SliderRow("Overall Assist Strength", pedalStrength, 0f..1f, "${(pedalStrength * 100).toInt()}%") {
                     pedalStrength = it; pushSlidersToSettings()
                 }

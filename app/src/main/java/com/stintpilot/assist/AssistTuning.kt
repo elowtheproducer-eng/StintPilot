@@ -98,7 +98,9 @@ data class AssistTuning(
     val throttleOutputMax: Float = 1.00f,
     val brakeOutputMax: Float = 1.00f,
     // ---- Per-Category Car Logic Override ----
-    val carCategory: CarCategory = CarCategory.AUTO
+    val carCategory: CarCategory = CarCategory.AUTO,
+    // ---- Steering Assist Toggle (OFF = 100% raw stick passthrough) ----
+    val steeringAssistEnabled: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("mode", mode.name)
@@ -153,6 +155,7 @@ data class AssistTuning(
         put("throttleOutputMax", throttleOutputMax.toDouble())
         put("brakeOutputMax", brakeOutputMax.toDouble())
         put("carCategory", carCategory.name)
+        put("steeringAssistEnabled", steeringAssistEnabled)
     }
 
     companion object {
@@ -251,7 +254,8 @@ data class AssistTuning(
                 brakeOutputMax = f(obj, "brakeOutputMax", 1.00f, 0.50f, 1.00f),
                 carCategory = runCatching {
                     CarCategory.valueOf(obj.optString("carCategory", CarCategory.AUTO.name))
-                }.getOrDefault(CarCategory.AUTO)
+                }.getOrDefault(CarCategory.AUTO),
+                steeringAssistEnabled = obj.optBoolean("steeringAssistEnabled", false)
             )
         }
     }

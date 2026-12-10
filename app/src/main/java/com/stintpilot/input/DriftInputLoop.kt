@@ -1,8 +1,12 @@
 package com.stintpilot.input
 
 import android.os.Process
+import com.stintpilot.assist.AssistController
 import com.stintpilot.assist.PedalEngine
 import com.stintpilot.assist.PedalShaping
+import com.stintpilot.assist.StickShaper
+import kotlin.math.abs
+import kotlin.math.sign
 import com.stintpilot.settings.DriftSettings
 import com.stintpilot.settings.SteeringStick
 import com.stintpilot.strategy.ForzaTelemetryCopy
@@ -48,9 +52,13 @@ class DriftInputLoop(
     private var thread: Thread? = null
 
     private val mergedState = GamepadState()
+    private val sentState = GamepadState()
     private val sendLimiter = InputSendLimiter()
 
     val pedalEngine = PedalEngine()
+    val assistController = AssistController()
+    private val stickShaper = StickShaper()
+    private var wasSteerAssistOn = false
 
     /** Stint engine: tire-falloff and fuel-out predictions. Fed once per new telemetry packet. */
     val stintTracker = StintTracker(
@@ -86,7 +94,11 @@ class DriftInputLoop(
     fun start() {
         if (!running.compareAndSet(false, true)) return
         sendLimiter.reset()
+        sentState.clear()
         pedalEngine.reset()
+        assistController.reset()
+        stickShaper.reset()
+        wasSteerAssistOn = false
         val t = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             runLoop()
@@ -176,14 +188,40 @@ class DriftInputLoop(
                 assistCfg.carCategory,
                 latestTelemetry?.game ?: stintHub.activeGameKind
             )
+            val steerAssistOn = spAllowed && assistCfg.steeringAssistEnabled
+            val outSteerX = if (steerAssistOn) {
+                val absSteer = abs(rawSteerX)
+                val dzStick = if (absSteer <= tuning.stickDeadzone) 0f else {
+                    ((absSteer - tuning.stickDeadzone) / (1f - tuning.stickDeadzone)).coerceIn(0f, 1f) * sign(rawSteerX)
+                }
+                if (!wasSteerAssistOn) {
+                    stickShaper.reset(dzStick)
+                    assistController.reset(dzStick)
+                }
+                val shaped = stickShaper.process(dzStick, dtSec, assistCfg.smoothness)
+                assistController.tick(
+                    stickIn = dzStick,
+                    shaped = shaped,
+                    flick = stickShaper.flickThisTick,
+                    nowNs = nowNs,
+                    dtSec = dtSec,
+                    t = latestTelemetry,
+                    tuning = assistCfg,
+                    maxLock = tuning.maxLock
+                ).coerceIn(-1f, 1f)
+            } else {
+                rawSteerX
+            }
+            wasSteerAssistOn = steerAssistOn
+
             val outBrake = (pedalEngine.brakeOut / assistCfg.brakeOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             val outThrottle = (pedalEngine.throttleOut / assistCfg.throttleOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             mergedState.buttons = physicalPad.buttonMask
             mergedState.lt = outBrake
             mergedState.rt = outThrottle
-            mergedState.lx = physicalPad.lx
+            mergedState.lx = if (tuning.steeringStick == SteeringStick.LEFT_X) outSteerX else physicalPad.lx
             mergedState.ly = physicalPad.ly
-            mergedState.rx = physicalPad.rx
+            mergedState.rx = if (tuning.steeringStick == SteeringStick.RIGHT_X) outSteerX else physicalPad.rx
             mergedState.ry = physicalPad.ry
 
             var sentToXbox = 0
@@ -191,8 +229,8 @@ class DriftInputLoop(
             if (ch != null) {
                 val hasEdge = ch.gate.pendingCount() > 0
                 if (sendLimiter.shouldSendNow(mergedState, nowNs, rateHz, hasEdge)) {
-                    if (ch.submitAndPump(mergedState, nowNs)) {
-                        sendLimiter.markSent(mergedState, nowNs)
+                    if (ch.submitAndPump(mergedState, nowNs, sentState)) {
+                        sendLimiter.markSent(sentState, nowNs)
                         sentToXbox = 1
                     }
                 }
@@ -269,7 +307,17 @@ class DriftInputLoop(
                         padRt = physicalPad.rt,
                         buttons = mergedState.buttons,
                         fc = stintHub.forecast,
-                        sentToXbox = sentToXbox
+                        sentToXbox = sentToXbox,
+                        outLx = mergedState.lx,
+                        outLt = outBrake,
+                        outRt = outThrottle,
+                        outButtons = if (sentToXbox == 1) sentState.buttons else mergedState.buttons,
+                        brakeTrimmed = if (pedalEngine.brakeTrimmed) 1 else 0,
+                        throttleTrimmed = if (pedalEngine.throttleTrimmed) 1 else 0,
+                        spinDetected = if (pedalEngine.spinDetected) 1 else 0,
+                        understeerDetected = if (pedalEngine.understeerDetected) 1 else 0,
+                        trailBraking = if (pedalEngine.trailBraking) 1 else 0,
+                        steerAssistOn = if (steerAssistOn) 1 else 0
                     )
                 )
             }

@@ -203,12 +203,12 @@ class PedalEngine {
         var targetBrakeCap = 1f
         if (inBrake > 0.05f && speed > 5f) {
             val lockThresh = when (effCat) {
-                CarCategory.FORMULA -> if (isTrailBraking) -0.15f else (-0.20f - 0.03f * aeroFactor)
-                CarCategory.PROTOTYPE -> if (isTrailBraking) -0.13f else (-0.18f - 0.02f * aeroFactor)
-                CarCategory.GT -> if (isTrailBraking) -0.10f else -0.14f
-                CarCategory.TOURING -> if (isTrailBraking) -0.10f else -0.15f
+                CarCategory.FORMULA -> if (isTrailBraking) -0.11f else (-0.13f - 0.04f * aeroFactor)
+                CarCategory.PROTOTYPE -> if (isTrailBraking) -0.11f else (-0.15f - 0.03f * aeroFactor)
+                CarCategory.GT -> if (isTrailBraking) -0.09f else -0.13f
+                CarCategory.TOURING -> if (isTrailBraking) -0.10f else -0.14f
                 CarCategory.ROAD -> if (isTrailBraking) -0.08f else -0.12f
-                CarCategory.RALLY -> if (isTrailBraking) -0.16f else -0.22f
+                CarCategory.RALLY -> if (isTrailBraking) -0.18f else -0.24f
                 CarCategory.AUTO -> if (isTrailBraking) -0.11f else -0.16f
             }
             val minRatio = min(min(t.ratioFL, t.ratioFR), min(t.ratioRL, t.ratioRR))
@@ -216,16 +216,20 @@ class PedalEngine {
                 min(abs(t.wheelSpeedFL), abs(t.wheelSpeedFR)),
                 min(abs(t.wheelSpeedRL), abs(t.wheelSpeedRR))
             )
-            // Full wheel lock at speed (wheel speed near 0 while car > 10 m/s)
-            val fullLock = speed > 10f && minWheelSpd < 1.5f &&
-                (t.wheelSpeedFL != 0f || t.wheelSpeedFR != 0f || t.wheelSpeedRL != 0f || t.wheelSpeedRR != 0f)
+            val hasWheels = t.wheelSpeedFL != 0f || t.wheelSpeedFR != 0f || t.wheelSpeedRL != 0f || t.wheelSpeedRR != 0f
+            // Full wheel lock at speed (wheel speed near 0 while car > 10 m/s, or deep slip ratio < -0.50)
+            val fullLock = speed > 10f && ((minWheelSpd < 2.0f && hasWheels) || minRatio < -0.50f)
 
             if (fullLock) {
-                targetBrakeCap = min(targetBrakeCap, if (effCat == CarCategory.RALLY) 0.65f else 0.55f)
+                targetBrakeCap = min(targetBrakeCap, if (effCat == CarCategory.RALLY) 0.55f else 0.30f)
             } else if (minRatio < lockThresh) {
                 val excess = (lockThresh - minRatio).coerceIn(0f, 0.6f)
-                val gain = if (effCat == CarCategory.RALLY) 1.35f else 1.4f
-                targetBrakeCap = min(targetBrakeCap, (1f - excess * gain).coerceIn(0.45f, 0.96f))
+                val gain = when (effCat) {
+                    CarCategory.FORMULA, CarCategory.PROTOTYPE -> 2.4f
+                    CarCategory.RALLY -> 1.1f
+                    else -> 1.8f
+                }
+                targetBrakeCap = min(targetBrakeCap, (1f - excess * gain).coerceIn(0.30f, 0.96f))
             }
 
             // Friction-circle trail-brake taper: as steering rises and front load nears peak, ease brake
@@ -247,12 +251,12 @@ class PedalEngine {
             }
         }
         val brakeAttack = when (effCat) {
-            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 32f
-            CarCategory.ROAD -> 22f
-            else -> 28f
+            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 48f
+            CarCategory.ROAD -> 24f
+            else -> 32f
         }
         val brakeRelease = when (effCat) {
-            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 10f
+            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 12f
             CarCategory.ROAD -> 6f
             CarCategory.RALLY -> 10f
             else -> 8f
@@ -262,27 +266,30 @@ class PedalEngine {
 
         // ---- 4. Throttle traction control, spin management & friction-circle unwind ----
         var targetThrottleCap = 1f
+        val isStraight = absSteer < 0.15f && abs(t.accX) < 5.0f && !spinDetected
         if (inThrottle > 0.05f && speed > 3f) {
             val drivenSlip = if (effCat == CarCategory.TOURING) {
                 max(max(t.ratioFL, t.ratioFR), max(t.ratioRL, t.ratioRR))
             } else {
                 max(t.ratioRL, t.ratioRR)
             }
+            val straightMargin = if (isStraight && (t.gear >= 4 || speed > 45f)) 0.06f else 0f
             val tcThresh = when (effCat) {
-                CarCategory.FORMULA -> 0.16f + 0.06f * aeroFactor
-                CarCategory.PROTOTYPE -> 0.15f + 0.05f * aeroFactor
-                CarCategory.GT -> 0.13f
-                CarCategory.TOURING -> 0.12f
-                CarCategory.ROAD -> 0.10f
-                CarCategory.RALLY -> 0.28f
-                CarCategory.AUTO -> 0.12f
+                CarCategory.FORMULA -> 0.16f + 0.06f * aeroFactor + straightMargin
+                CarCategory.PROTOTYPE -> 0.15f + 0.06f * aeroFactor + straightMargin
+                CarCategory.GT -> 0.13f + straightMargin
+                CarCategory.TOURING -> 0.12f + straightMargin
+                CarCategory.ROAD -> 0.10f + straightMargin
+                CarCategory.RALLY -> 0.28f + straightMargin
+                CarCategory.AUTO -> 0.12f + straightMargin
             }
             if (drivenSlip > tcThresh) {
                 val excess = (drivenSlip - tcThresh).coerceIn(0f, 0.6f)
                 val gain = if (effCat == CarCategory.RALLY) 0.9f else 1.3f
                 targetThrottleCap = min(targetThrottleCap, (1f - excess * gain).coerceIn(0.35f, 0.96f))
             }
-            if (rearCombined > 1.05f && effCat != CarCategory.RALLY) {
+            // Only apply synthetic rearCombined cap when cornering or when game provides native combined slip
+            if (rearCombined > 1.05f && effCat != CarCategory.RALLY && (!isStraight || rearCombinedRaw > 0f)) {
                 val excess = (rearCombined - 1.05f).coerceIn(0f, 0.6f)
                 targetThrottleCap = min(targetThrottleCap, (1f - excess * 0.7f).coerceIn(0.45f, 0.96f))
             }
@@ -311,10 +318,10 @@ class PedalEngine {
             else -> 24f
         }
         val throttleRelease = when (effCat) {
-            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 9f
+            CarCategory.FORMULA, CarCategory.PROTOTYPE -> if (isStraight) 18f else 12f
             CarCategory.ROAD -> 5.5f
             CarCategory.RALLY -> 9f
-            else -> 7f
+            else -> if (isStraight) 14f else 8f
         }
         val throttleRate = if (targetThrottleCap < throttleCap) throttleAttack else throttleRelease
         throttleCap += (targetThrottleCap - throttleCap) * min(1f, throttleRate * dt)
