@@ -61,6 +61,15 @@
 - [x] `HudModelTest` (10 tests)
 - [ ] NEEDS DEVICE CHECK: HUD placement against the legacy drift overlay (they share the screen until Section 6 removes the overlay)
 
+### Input Priority & Audio/I/O Isolation (hardening)
+- [x] `audio/VoicePlayer.kt`: offloaded `MediaPlayer` creation/decode/playback from UI thread to dedicated `THREAD_PRIORITY_BACKGROUND` thread (`stint-voice-audio`) so voice callouts never stall `dispatchGenericMotionEvent` (throttle/brake)
+- [x] `audio/CenterClickAudio.kt`: decoupled `AudioTrack` Binder IPC onto dedicated `stint-click-audio` thread (`LockSupport.unpark`, zero IPC on `drift-input`)
+- [x] `input/DriftInputLoop.kt`: reordered tick so steering + `PedalEngine` + `submitAndPump` always execute first with zero heap allocations (`PedalShaping` mode constants), strictly before audio triggers, strategy, UI snapshots, and logs
+- [x] `settings/ProfilePrefs.kt` + `ui/DriftActivity.kt`: added `saveAsync()` so `drift-input` never acquires `ProfilePrefs.lock` or writes `SharedPreferences`
+- [x] `strategy/StintSessionLog.kt`: made `event()` strictly non-blocking (removed 20 ms queue wait) and lowered writer priority
+- [x] `input/InputSendLimiter.kt`: added 0.5 ms `JITTER_SLACK_NS` so early `LockSupport.parkNanos` wakeups at 250 Hz never skip a tick
+- [x] Unit tests added in `InputGateTest.kt` and `StintSessionLogTest.kt`
+
 ## Remaining
 - [ ] **Section 6 - Retire drift code and tune from logs**: remove hold-wheel/counter-steer paths and drift recorder, CI hardening
 

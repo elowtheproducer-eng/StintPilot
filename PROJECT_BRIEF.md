@@ -53,3 +53,7 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
   When the game reports online the switch is locked off.
 - All text and urgency colours come from `strategy/HudModel.kt`, which is pure Kotlin and unit tested (`HudModelTest`).
 - Layout could only be written blind (no local builds): placement against the old drift overlay needs a device check.
+
+## Input priority & zero-lag hardening
+- Throttle, brake, steering, and `InputChannel.submitAndPump(...)` always run first on `drift-input` (`THREAD_PRIORITY_URGENT_AUDIO`) with zero allocations, zero locks, zero `SharedPreferences` I/O, and zero audio Binder IPC.
+- Voice callouts (`VoicePlayer`) run on a background thread (`stint-voice-audio`) so they never stall `dispatchGenericMotionEvent` on the UI thread, and `CenterClickAudio` runs `AudioTrack` IPC on `stint-click-audio`.

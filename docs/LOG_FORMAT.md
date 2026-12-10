@@ -19,3 +19,5 @@ Online/offline: logged as `game_net=` inside `session_guard` (Forza: always "not
 Section 5 adds no new log lines. HUD actions show up through existing events: mode card taps appear as `mode=<NAME>`,
 the single-player switch as a changed `session_guard ...` line, and the Pedal assist toggle as a `settings {json}` line
 (`pedalAssistEnabled`).
+
+`StintSessionLog.event(...)` is strictly non-blocking (`queue.offer` with no wait) so log backpressure can never delay throttle, brake, or steering packets.

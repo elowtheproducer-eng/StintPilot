@@ -6,6 +6,8 @@ package com.stintpilot.input
 class InputSendLimiter {
     companion object {
         const val KEEPALIVE_NS = 125_000_000L // 125 ms keepalive (~8 Hz idle)
+        /** 0.5 ms slack so early LockSupport.parkNanos wakeups at 250 Hz never skip a tick. */
+        const val JITTER_SLACK_NS = 500_000L
     }
 
     private var hasSentOnce = false
@@ -21,7 +23,8 @@ class InputSendLimiter {
     fun isMinPeriodElapsed(nowNs: Long, rateHz: Int): Boolean {
         if (!hasSentOnce || lastAttemptSendNs == 0L) return true
         val periodNs = 1_000_000_000L / rateHz.coerceAtLeast(1)
-        return (nowNs - lastAttemptSendNs) >= periodNs
+        val minElapsed = (periodNs - JITTER_SLACK_NS).coerceAtLeast(0L)
+        return (nowNs - lastAttemptSendNs) >= minElapsed
     }
 
     fun remainingWaitNs(nowNs: Long, rateHz: Int): Long {

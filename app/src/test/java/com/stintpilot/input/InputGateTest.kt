@@ -3,6 +3,7 @@ package com.stintpilot.input
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -63,5 +64,25 @@ class InputGateTest {
         val after = gate.pollForSend(0L, true, 30_000_000L)
         assertNotNull(after)
         assertTrue((after!!.buttons and GamepadButtons.BTN_A) == 0)
+    }
+
+    @Test
+    fun sendLimiterAllowsTriggerChangeOnEarlyWakeup() {
+        val limiter = InputSendLimiter()
+        val s1 = GamepadState().apply { lt = 0f; rt = 0f }
+        assertTrue(limiter.shouldSendNow(s1, nowNs = 1_000_000_000L, rateHz = 250))
+        limiter.markSent(s1, nowNs = 1_000_000_000L)
+
+        // Too soon (1 ms elapsed at 250 Hz = 4 ms period): rate-capped
+        val s2 = GamepadState().apply { lt = 0f; rt = 0.8f }
+        assertFalse(limiter.shouldSendNow(s2, nowNs = 1_001_000_000L, rateHz = 250))
+
+        // Early LockSupport.parkNanos wakeup (3.7 ms elapsed, within 0.5 ms slack): must send immediately
+        assertTrue(limiter.shouldSendNow(s2, nowNs = 1_003_700_000L, rateHz = 250))
+        limiter.markSent(s2, nowNs = 1_003_700_000L)
+
+        // Brake change on next tick (3.8 ms later): must also send immediately
+        val s3 = GamepadState().apply { lt = 0.6f; rt = 0f }
+        assertTrue(limiter.shouldSendNow(s3, nowNs = 1_007_500_000L, rateHz = 250))
     }
 }

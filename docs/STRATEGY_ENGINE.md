@@ -27,7 +27,7 @@ the cliff are solved from the live wear reading using the local slope, so a hard
 immediately. Cliff and dead-tire wear are per game.
 
 ## Pedal Engine (Section 3)
-`assist/PedalEngine.kt` runs on the `drift-input` thread, zero allocation per tick, gated by `SessionGuard.assistsAllowed`
+`assist/PedalEngine.kt` runs on the `drift-input` thread, zero allocation per tick (using pre-allocated `PedalShaping` constants) and executes immediately before `submitAndPump`, gated by `SessionGuard.assistsAllowed`
 and `AssistTuning.pedalAssistEnabled`:
 - **Brake-lock prevention:** monitors `ratioFL..RR` (negative = lock) and `wheelSpeedFL..RR` vs `speed` above 5 m/s;
   modulates `brakeOut` smoothly rather than cutting to zero.

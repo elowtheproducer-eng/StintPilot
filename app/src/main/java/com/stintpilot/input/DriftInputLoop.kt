@@ -23,6 +23,7 @@ import com.stintpilot.strategy.StintHub
 import com.stintpilot.strategy.StintListener
 import com.stintpilot.strategy.StintSessionLog
 import com.stintpilot.strategy.StintTracker
+import com.stintpilot.strategy.StrategyMode
 import com.stintpilot.settings.DriftSettings
 import com.stintpilot.settings.SteeringStick
 import com.stintpilot.telemetry.ForzaTelemetry
@@ -32,9 +33,12 @@ import java.util.concurrent.locks.LockSupport
 
 /**
  * Dedicated high-priority input thread (`drift-input`, THREAD_PRIORITY_URGENT_AUDIO).
- * Runs a fixed-rate tick decoupled from controller event rate, replaces ONLY the configured
- * steering axis with DriftEngine's output, passes all other inputs through unchanged,
- * and pumps packets via InputChannel.
+ * Runs a fixed-rate tick decoupled from controller event rate.
+ *
+ * Critical-path ordering: on every tick, reading physical pad axes/triggers, computing
+ * PedalEngine + steering, and pumping the 38-byte gamepad packet via InputChannel ALWAYS run
+ * first with zero allocations, zero locks, zero I/O, and zero audio calls. Audio triggers,
+ * strategy tracking, UI snapshots, and session logging all run strictly after send.
  */
 class DriftInputLoop(
     private val physicalPad: PhysicalPad,
@@ -160,6 +164,115 @@ class DriftInputLoop(
             } else 0
             val assistOn = tuning.assist.mode == AssistMode.ASSIST
             val latestTelemetry = telemetryReceiver?.latest
+            val activeMode = stintHub.mode
+
+            // =========================================================================
+            // 1. CRITICAL INPUT PATH: steering + throttle/brake -> send to Xbox FIRST.
+            //    No audio, no logging, no strategy forecast, no SharedPreferences here.
+            // =========================================================================
+            val wheelForUi: Float
+            val steerOut: Float
+            var assistStick = 0f
+            var assistShaped = 0f
+            var playClick = false
+            if (assistOn) {
+                if (!assistWasOn) {
+                    assistWasOn = true
+                    stickShaper.reset(0f)
+                    assistController.reset(driftEngine.wheelValue) // ease from where the wheel was
+                    steerEstimator.reset()
+                    gameSteerModel.clearTrim() // keep the learned curve across mode toggles
+                }
+                assistStick = AssistOutput.applyDeadzone(rawSteerX, tuning.stickDeadzone)
+                assistShaped = stickShaper.process(assistStick, dtSec, tuning.assist.smoothness)
+                wheelForUi = assistController.tick(
+                    assistStick, assistShaped, stickShaper.flickThisTick,
+                    nowNs, dtSec, latestTelemetry, tuning.assist, tuning.maxLock
+                )
+                val fallbackOut = AssistOutput.trim(wheelForUi, tuning)
+                val at = tuning.assist
+                if (at.assistStyle == AssistStyle.COUNTERSTEER_ONLY && at.csGameFeedback) {
+                    val inv = tuning.invertOutput
+                    val fbSigned = if (inv) -fallbackOut else fallbackOut
+                    val sendEff = gameSteerModel.toSend(wheelForUi, fbSigned, at.csFeedbackStrength)
+                    steerOut = if (inv) -sendEff else sendEff
+                    gameSteerModel.observe(
+                        nowNs, dtSec, sendEff, wheelForUi,
+                        latestTelemetry?.steer ?: 0, latestTelemetry?.rxNs ?: 0L, latestTelemetry?.seq ?: -1L,
+                        assistController.telemetryFresh, at.csGameDelayMs, at.csFeedbackStrength
+                    )
+                } else {
+                    steerOut = fallbackOut
+                }
+                if (latestTelemetry != null) steerEstimator.update(steerOut, latestTelemetry.steer, dtSec)
+            } else {
+                if (assistWasOn) {
+                    assistWasOn = false
+                    driftEngine.reset() // hold-wheel starts from centre again
+                }
+                driftEngine.tick(rawSteerX, dtSec, tuning)
+                playClick = tuning.clickEnabled && (driftEngine.crossedCenterThisTick || driftEngine.snapCompletedThisTick)
+                wheelForUi = driftEngine.wheelValue
+                steerOut = driftEngine.outputValue
+            }
+
+            // Passthrough buttons; modulate brake (LT) and throttle (RT) via PedalEngine when allowed
+            val spAllowed = SessionGuard.assistsAllowed(stintHub.singlePlayerConfirmed, stintHub.gameNetFlag)
+            val pedalTelemetryFresh = latestTelemetry != null && latestTelemetry.raceOn != 0 &&
+                latestTelemetry.rxNs != 0L && (nowNs - latestTelemetry.rxNs) < 250_000_000L
+            val modeShaping = when (activeMode) {
+                StrategyMode.PUSH -> PedalShaping.PUSH
+                StrategyMode.TIRE_SAVE -> PedalShaping.TIRE_SAVE
+                StrategyMode.FUEL_SAVE -> PedalShaping.FUEL_SAVE
+            }
+            pedalEngine.tick(
+                rawBrake = physicalPad.lt,
+                rawThrottle = physicalPad.rt,
+                rawSteer = rawSteerX,
+                dtSec = dtSec,
+                t = latestTelemetry,
+                telemetryFresh = pedalTelemetryFresh,
+                enabled = spAllowed && tuning.assist.pedalAssistEnabled,
+                strength = tuning.assist.pedalStrength,
+                shaping = modeShaping
+            )
+            mergedState.buttons = physicalPad.buttonMask
+            mergedState.lt = pedalEngine.brakeOut
+            mergedState.rt = pedalEngine.throttleOut
+            when (tuning.steeringStick) {
+                SteeringStick.LEFT_X -> {
+                    mergedState.lx = steerOut
+                    mergedState.ly = physicalPad.ly
+                    mergedState.rx = physicalPad.rx
+                    mergedState.ry = physicalPad.ry
+                }
+                SteeringStick.RIGHT_X -> {
+                    mergedState.lx = physicalPad.lx
+                    mergedState.ly = physicalPad.ly
+                    mergedState.rx = steerOut
+                    mergedState.ry = physicalPad.ry
+                }
+            }
+
+            var sentToXbox = 0
+            val ch = inputChannelProvider()
+            if (ch != null) {
+                val hasEdge = ch.gate.pendingCount() > 0
+                if (sendLimiter.shouldSendNow(mergedState, nowNs, rateHz, hasEdge)) {
+                    if (ch.submitAndPump(mergedState, nowNs)) {
+                        sendLimiter.markSent(mergedState, nowNs)
+                        sentToXbox = 1
+                    }
+                }
+            }
+
+            // =========================================================================
+            // 2. POST-SEND WORK: non-blocking audio trigger, UI snapshots, strategy, logs.
+            // =========================================================================
+            if (playClick) {
+                clickAudio.play(tuning.clickVolume)
+            }
+
             var stintPacket: ForzaTelemetry? = null
             if (stintHub.profileReloadRequested) {
                 stintHub.profileReloadRequested = false
@@ -180,101 +293,13 @@ class DriftInputLoop(
             }
             stintHub.publishIfDue(stintTracker, nowNs, profileStore)
             if (stintLog != null) {
-                val m = stintHub.mode
-                if (m !== lastStintMode) { lastStintMode = m; stintLog.event("mode=${m.name}") }
+                if (activeMode !== lastStintMode) { lastStintMode = activeMode; stintLog.event("mode=${activeMode.name}") }
                 if (tuning !== lastStintTuning) {
                     lastStintTuning = tuning
                     stintLog.event("settings ${tuning.toJson()}")
                 }
                 val g = stintHub.guardText()
                 if (g != stintGuardText) { stintGuardText = g; stintLog.event("session_guard $g") }
-            }
-            val wheelForUi: Float
-            val steerOut: Float
-            var assistStick = 0f
-            var assistShaped = 0f
-            if (assistOn) {
-                // Assist: dead-zone, shape the stick, then let the controller add the telemetry-based part.
-                if (!assistWasOn) {
-                    assistWasOn = true
-                    stickShaper.reset(0f)
-                    assistController.reset(driftEngine.wheelValue) // ease from where the wheel was
-                    steerEstimator.reset()
-                    gameSteerModel.clearTrim() // keep the learned curve across mode toggles
-                }
-                assistStick = AssistOutput.applyDeadzone(rawSteerX, tuning.stickDeadzone)
-                assistShaped = stickShaper.process(assistStick, dtSec, tuning.assist.smoothness)
-                wheelForUi = assistController.tick(
-                    assistStick, assistShaped, stickShaper.flickThisTick,
-                    nowNs, dtSec, latestTelemetry, tuning.assist, tuning.maxLock
-                )
-                val fallbackOut = AssistOutput.trim(wheelForUi, tuning)
-                val at = tuning.assist
-                if (at.assistStyle == AssistStyle.COUNTERSTEER_ONLY && at.csGameFeedback) {
-                    // wheelForUi is the in-game steering we want; send what actually lands there.
-                    // invertOutput games steer opposite to the Xbox value, so model in "game sign".
-                    val inv = tuning.invertOutput
-                    val fbSigned = if (inv) -fallbackOut else fallbackOut
-                    val sendEff = gameSteerModel.toSend(wheelForUi, fbSigned, at.csFeedbackStrength)
-                    steerOut = if (inv) -sendEff else sendEff
-                    gameSteerModel.observe(
-                        nowNs, dtSec, sendEff, wheelForUi,
-                        latestTelemetry?.steer ?: 0, latestTelemetry?.rxNs ?: 0L, latestTelemetry?.seq ?: -1L,
-                        assistController.telemetryFresh, at.csGameDelayMs, at.csFeedbackStrength
-                    )
-                } else {
-                    steerOut = fallbackOut
-                }
-                if (latestTelemetry != null) steerEstimator.update(steerOut, latestTelemetry.steer, dtSec)
-            } else {
-                if (assistWasOn) {
-                    assistWasOn = false
-                    driftEngine.reset() // hold-wheel starts from centre again
-                }
-                driftEngine.tick(rawSteerX, dtSec, tuning)
-                if (tuning.clickEnabled && (driftEngine.crossedCenterThisTick || driftEngine.snapCompletedThisTick)) {
-                    clickAudio.play(tuning.clickVolume)
-                }
-                wheelForUi = driftEngine.wheelValue
-                steerOut = driftEngine.outputValue
-            }
-
-            // Passthrough buttons; modulate brake (LT) and throttle (RT) via PedalEngine when allowed
-            val spAllowed = SessionGuard.assistsAllowed(stintHub.singlePlayerConfirmed, stintHub.gameNetFlag)
-            val pedalTelemetryFresh = latestTelemetry != null && latestTelemetry.raceOn != 0 &&
-                latestTelemetry.rxNs != 0L && (nowNs - latestTelemetry.rxNs) < 250_000_000L
-            val activeMode = stintHub.mode
-            pedalEngine.tick(
-                rawBrake = physicalPad.lt,
-                rawThrottle = physicalPad.rt,
-                rawSteer = rawSteerX,
-                dtSec = dtSec,
-                t = latestTelemetry,
-                telemetryFresh = pedalTelemetryFresh,
-                enabled = spAllowed && tuning.assist.pedalAssistEnabled,
-                strength = tuning.assist.pedalStrength,
-                shaping = PedalShaping(
-                    brakePeakMult = activeMode.brakePeakMult,
-                    throttleRampPerSec = activeMode.throttleRampPerSec,
-                    throttlePeakMult = activeMode.throttlePeakMult
-                )
-            )
-            mergedState.buttons = physicalPad.buttonMask
-            mergedState.lt = pedalEngine.brakeOut
-            mergedState.rt = pedalEngine.throttleOut
-            when (tuning.steeringStick) {
-                SteeringStick.LEFT_X -> {
-                    mergedState.lx = steerOut
-                    mergedState.ly = physicalPad.ly
-                    mergedState.rx = physicalPad.rx
-                    mergedState.ry = physicalPad.ry
-                }
-                SteeringStick.RIGHT_X -> {
-                    mergedState.lx = physicalPad.lx
-                    mergedState.ly = physicalPad.ly
-                    mergedState.rx = steerOut
-                    mergedState.ry = physicalPad.ry
-                }
             }
 
             // Update passive telemetry for UI
@@ -306,18 +331,6 @@ class DriftInputLoop(
                 packetDtSec = assistController.packetDtSec,
                 steerRatio = steerEstimator.ratio
             )
-
-            var sentToXbox = 0
-            val ch = inputChannelProvider()
-            if (ch != null) {
-                val hasEdge = ch.gate.pendingCount() > 0
-                if (sendLimiter.shouldSendNow(mergedState, nowNs, rateHz, hasEdge)) {
-                    if (ch.submitAndPump(mergedState, nowNs)) {
-                        sendLimiter.markSent(mergedState, nowNs)
-                        sentToXbox = 1
-                    }
-                }
-            }
 
             if (stintLog != null && stintPacket != null) {
                 stintLog.packet(

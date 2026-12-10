@@ -82,7 +82,7 @@ class StintSessionLog(
 
     fun start() {
         if (thread != null) return
-        val t = Thread({ runWriter() }, "stint-log").apply { isDaemon = true }
+        val t = Thread({ runWriter() }, "stint-log").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
         thread = t
         t.start()
     }
@@ -92,8 +92,8 @@ class StintSessionLog(
     }
 
     fun event(text: String) {
-        // Events matter more than packets: wait briefly instead of dropping.
-        queue.offer(Item.Event(System.currentTimeMillis(), text), 20, TimeUnit.MILLISECONDS)
+        // Strictly non-blocking: the input thread must never stall waiting on log queue space.
+        queue.offer(Item.Event(System.currentTimeMillis(), text))
     }
 
     fun stop() {

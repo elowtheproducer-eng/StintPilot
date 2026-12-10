@@ -12,7 +12,7 @@
    packets CSV and events log). The older drift CSV recorder still exists and only runs while its toggle is on.
 7. **Threading.** The input thread owns `StintTracker` and `PedalEngine`. The UI reads only the immutable
    `StintForecast` from `StintHub` (published at 10 Hz). The log writer runs on its own thread behind a bounded
-   queue and never blocks the input loop: packets are dropped and counted if it falls behind, events wait up to 20 ms.
+   queue and never blocks the input loop: packets are dropped and counted if it falls behind, events are also strictly non-blocking (`queue.offer` with no timeout) so the input thread never stalls.
 8. **Single-player flag is never persisted**: it is false after every launch by design.
 9. **Voice Bank storage (Section 3).** `VoiceBank` uses Android Storage Access Framework (`OpenDocumentTree`) so
    the user's chosen folder survives app upgrades/reinstalls and scans against `VoiceLines.all` to generate only
@@ -32,3 +32,4 @@
 15. **Haptic tick on mode change** so a mode switch is felt without looking at the card.
 16. **Known limitation:** the pedal toggle edits `DriftSettings.tuning` directly; if the legacy settings drawer is open
     at the same moment it can overwrite the change. Goes away when the drawer is retired in Section 6.
+17. **Critical input path priority.** `DriftInputLoop` computes steering and `PedalEngine` (using pre-allocated `PedalShaping` constants) and calls `InputChannel.submitAndPump(...)` before any audio trigger, strategy update, UI snapshot, or logging. `VoicePlayer` decodes/plays MP3s on `stint-voice-audio` (background priority) instead of the UI thread, `CenterClickAudio` runs `AudioTrack` IPC on `stint-click-audio`, `ProfilePrefs.saveAsync()` runs off-thread, and `InputSendLimiter` includes 0.5 ms `JITTER_SLACK_NS` to prevent 250 Hz tick skips.

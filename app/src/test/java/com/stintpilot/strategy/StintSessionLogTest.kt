@@ -63,4 +63,14 @@ class StintSessionLogTest {
         hub.publishIfDue(tr, 1_200_000_000L)
         assertEquals(StrategyMode.FUEL_SAVE, hub.forecast.mode)
     }
+
+    @Test fun eventNeverBlocksWhenQueueIsFull() {
+        val log = StintSessionLog(ByteArrayOutputStream(), ByteArrayOutputStream(), "x")
+        // Fill the queue completely without starting the writer thread
+        for (i in 1..StintSessionLog.QUEUE) log.packet(row(i.toLong()))
+        val startNs = System.nanoTime()
+        log.event("mode=PUSH")
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("event() blocked for ${elapsedMs}ms", elapsedMs < 15L)
+    }
 }

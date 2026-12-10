@@ -2,7 +2,7 @@ package com.stintpilot.ui
 
 import android.content.Context
 import android.content.Intent
-import android.media.MediaPlayer
+import com.stintpilot.audio.VoicePlayer
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,12 +40,15 @@ fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
     var status by remember { mutableStateOf("Choose a voice bank folder.") }
     var busy by remember { mutableStateOf(false) }
 
+    val voicePlayer = remember(context) { VoicePlayer(context) }
+    DisposableEffect(voicePlayer) {
+        onDispose { voicePlayer.release() }
+    }
+
     fun bank() = VoiceBank(context, Uri.parse(folder))
     fun play(id: String) {
         val uri = files[id] ?: return
-        runCatching {
-            MediaPlayer.create(context, uri)?.apply { setOnCompletionListener { it.release() }; start() }
-        }
+        voicePlayer.play(uri)
     }
 
     // Scan on load and on folder change; open the dialog if lines are missing.

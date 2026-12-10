@@ -24,6 +24,7 @@ Read this file first before making any changes to the repository.
 ## 4. Architecture & Engineering Rules
 
 - **Single-player only:** Assists that modify throttle, brake, or steering must remain strictly gated by `SessionGuard.assistsAllowed(...)` (requires explicit per-launch single-player confirmation AND game not reporting online).
+- **Critical input path priority:** On `drift-input`, reading physical inputs, running `PedalEngine` + steering, and `InputChannel.submitAndPump(...)` must always execute first—before any audio triggers, strategy updates, UI snapshots, preferences I/O, or logging.
 - **Real-time input loop (`DriftInputLoop`):** Strategy and assist classes (`com.stintpilot.strategy`, `com.stintpilot.assist`) must be pure Kotlin, zero Android imports, deterministic, and zero-allocation per tick on the input thread.
 - **Surgical feel:** The owner is fast and normally drives with assists off; assists must feel surgical and non-intrusive, never like training wheels.
 - **No drift recorder:** This app is not for drifting; legacy DriftMode paths are scheduled for retirement in Section 6.

@@ -131,7 +131,7 @@ class DriftActivity : ComponentActivity() {
             stintHub = stintHub,
             stintLog = stintLog,
             profileStore = ProfilePrefs.store,
-            onProfileStoreUpdated = { ProfilePrefs.save() }
+            onProfileStoreUpdated = { ProfilePrefs.saveAsync() }
         )
         // Forza "Data Out" listener: runs from the start so the chip / debug screen can be checked
         // before any steering is changed. The overlay restarts it when the port setting changes.

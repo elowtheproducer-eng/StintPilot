@@ -25,6 +25,7 @@ what changed versus the original request: **docs/DESIGN_NOTES.md**.
 - **Race HUD (Section 5):** `RaceHud` shows a forecast card (headline, fuel, tires, pit-by lap, confidence), three large
   mode cards you can hit mid-race, the single-player confirm switch (with a confirmation dialog) and a Pedal assist toggle.
   Display logic lives in the unit-tested `HudModel`.
+- **Input Priority & Audio/I/O Isolation:** `DriftInputLoop` sends throttle, brake, and steering first every tick; `VoicePlayer`, `CenterClickAudio`, `ProfilePrefs.saveAsync()`, and non-blocking `StintSessionLog` run off the critical input and UI motion-event paths.
 - Legacy DriftMode steering features and overlay remain until Section 6 retirement.
 
 ## Building & Contributing
