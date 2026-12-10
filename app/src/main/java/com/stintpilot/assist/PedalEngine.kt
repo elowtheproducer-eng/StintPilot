@@ -226,7 +226,7 @@ class PedalEngine {
                 val excess = (lockThresh - minRatio).coerceIn(0f, 0.6f)
                 val gain = when (effCat) {
                     CarCategory.FORMULA, CarCategory.PROTOTYPE -> 2.4f
-                    CarCategory.RALLY -> 1.1f
+                    CarCategory.RALLY -> 1.5f
                     else -> 1.8f
                 }
                 targetBrakeCap = min(targetBrakeCap, (1f - excess * gain).coerceIn(0.30f, 0.96f))
