@@ -223,24 +223,25 @@ class DriftInputLoop(
                 stintPacket = latestTelemetry
             }
             stintHub.publishIfDue(stintTracker, nowNs, profileStore)
-            if (stintLog != null) {
+            val log = stintLog
+            if (log != null) {
                 if (activeMode !== lastStintMode) {
                     lastStintMode = activeMode
-                    stintLog.event("mode=${activeMode.name}")
+                    log.event("mode=${activeMode.name}")
                 }
                 if (tuning !== lastStintTuning) {
                     lastStintTuning = tuning
-                    stintLog.event("settings ${tuning.toJson()}")
+                    log.event("settings ${tuning.toJson()}")
                 }
                 val g = stintHub.guardText()
                 if (g != stintGuardText) {
                     stintGuardText = g
-                    stintLog.event("session_guard $g")
+                    log.event("session_guard $g")
                 }
             }
 
-            if (stintLog != null && stintPacket != null) {
-                stintLog.packet(
+            if (log != null && stintPacket != null) {
+                log.packet(
                     PacketRow(
                         wallMs = System.currentTimeMillis(),
                         monoMs = nowNs / 1_000_000L,

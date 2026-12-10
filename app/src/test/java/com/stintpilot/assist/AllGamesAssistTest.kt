@@ -165,6 +165,7 @@ class AllGamesAssistTest {
     @Test
     fun autoSelectAndCopySaveDeleteProfilesWorkPerGame() {
         DriftSettings.autoSwitchProfiles = true
+        DriftSettings.selectPreset("forza_horizon")
         val f1 = DriftSettings.autoSelectForGame(GameKind.F1)
         assertTrue(f1 != null && f1.gameKind == GameKind.F1)
         assertEquals("f1", DriftSettings.activePresetId)
