@@ -11,9 +11,16 @@ import com.stintpilot.assist.SteerEstimator
 import com.stintpilot.assist.StickShaper
 import com.stintpilot.assist.TelemetryLogger
 import com.stintpilot.audio.CenterClickAudio
+import com.stintpilot.strategy.ForzaTelemetryCopy
+import com.stintpilot.strategy.LapSummary
+import com.stintpilot.strategy.PacketRow
+import com.stintpilot.strategy.StintHub
+import com.stintpilot.strategy.StintListener
+import com.stintpilot.strategy.StintSessionLog
 import com.stintpilot.strategy.StintTracker
 import com.stintpilot.settings.DriftSettings
 import com.stintpilot.settings.SteeringStick
+import com.stintpilot.telemetry.ForzaTelemetry
 import com.stintpilot.telemetry.TelemetryReceiver
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
@@ -32,7 +39,11 @@ class DriftInputLoop(
     private val inputChannelProvider: () -> InputChannel? = { null },
     private val telemetryReceiver: TelemetryReceiver? = null,
     private val assistTelemetry: AssistTelemetry = AssistTelemetry(),
-    private val telemetryLogger: TelemetryLogger? = null
+    private val telemetryLogger: TelemetryLogger? = null,
+    /** Forecast hand-off to the UI plus the mode / single-player state. */
+    val stintHub: StintHub = StintHub(),
+    /** Always-on session log; null when no sink could be opened. */
+    private val stintLog: StintSessionLog? = null
 ) {
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
@@ -47,8 +58,22 @@ class DriftInputLoop(
     /** Counter-steer only: learns the game's real steering response and closes the loop on it. */
     val gameSteerModel = GameSteerModel()
     /** Stint engine: tire-falloff and fuel-out predictions. Fed once per new telemetry packet. */
-    val stintTracker = StintTracker()
+    val stintTracker = StintTracker().also { tr ->
+        if (stintLog != null) tr.listener = object : StintListener {
+            override fun onLap(summary: LapSummary) {
+                stintLog.event(
+                    "lap_done lap=${summary.lap} time_s=${summary.lapTimeS} dist_m=${summary.distanceM} " +
+                        "fuel_used_pct=${summary.fuelUsedPct} wear_worst_pct=${summary.wearEndWorstPct} " +
+                        "fuel_clean=${summary.fuelClean} tire_clean=${summary.tireClean} counted=${summary.counted}"
+                )
+            }
+            override fun onEvent(text: String) = stintLog.event(text)
+        }
+    }
     private var lastStintSeq = -1L
+    private var lastStintMode: Any? = null
+    private var lastStintTuning: Any? = null
+    private var stintGuardText = ""
     private var assistWasOn = false
     // Settings-change tracking for the log: DriftTuning is an immutable data class swapped by reference
     // on every edit, so a reference compare is a free, allocation-free change detector.
@@ -116,9 +141,22 @@ class DriftInputLoop(
             } else 0
             val assistOn = tuning.assist.mode == AssistMode.ASSIST
             val latestTelemetry = telemetryReceiver?.latest
+            var stintPacket: ForzaTelemetry? = null
             if (latestTelemetry != null && latestTelemetry.seq != lastStintSeq) {
                 lastStintSeq = latestTelemetry.seq
                 stintTracker.update(latestTelemetry)
+                stintPacket = latestTelemetry
+            }
+            stintHub.publishIfDue(stintTracker, nowNs)
+            if (stintLog != null) {
+                val m = stintHub.mode
+                if (m !== lastStintMode) { lastStintMode = m; stintLog.event("mode=${m.name}") }
+                if (tuning !== lastStintTuning) {
+                    lastStintTuning = tuning
+                    stintLog.event("settings ${tuning.toJson()}")
+                }
+                val g = stintHub.guardText()
+                if (g != stintGuardText) { stintGuardText = g; stintLog.event("session_guard $g") }
             }
             val wheelForUi: Float
             val steerOut: Float
@@ -229,6 +267,17 @@ class DriftInputLoop(
                         sentToXbox = 1
                     }
                 }
+            }
+
+            if (stintLog != null && stintPacket != null) {
+                stintLog.packet(
+                    PacketRow(
+                        wallMs = System.currentTimeMillis(), monoMs = nowNs / 1_000_000L, seq = stintPacket.seq,
+                        t = ForzaTelemetryCopy(stintPacket),
+                        padLx = physicalPad.lx, padLt = physicalPad.lt, padRt = physicalPad.rt,
+                        buttons = mergedState.buttons, fc = stintHub.forecast, sentToXbox = sentToXbox
+                    )
+                )
             }
 
             if (telemetryLogger != null && telemetryLogger.active) {

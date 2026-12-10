@@ -70,6 +70,9 @@ class DriftActivity : ComponentActivity() {
     private val telemetryReceiver = TelemetryReceiver()
     private val assistTelemetry = AssistTelemetry()
     private val telemetryLogger = TelemetryLogger()
+    private val stintHub = com.stintpilot.strategy.StintHub()
+    private var stintLog: com.stintpilot.strategy.StintSessionLog? = null
+    @Volatile private var stintLogPath: String = ""
     private lateinit var rumble: RumbleOutput
 
     @Volatile private var inputChannel: InputChannel? = null
@@ -106,6 +109,13 @@ class DriftActivity : ComponentActivity() {
             snapKeyCodeProvider = { DriftSettings.tuning.snapButton.keyCode },
             onSnapTriggered = { inputLoop.requestSnap() }
         )
+        // Always-on session log (Downloads/StintPilot). Opened before the loop so the first packet is captured.
+        com.stintpilot.util.StintLogSink.open(this, "single_player_guard=" + stintHub.guardText() + "\n")?.let { (log, path) ->
+            stintLog = log
+            stintLogPath = path
+            log.start()
+            log.event("session start log=$path")
+        }
         inputLoop = DriftInputLoop(
             physicalPad = physicalPad,
             driftEngine = driftEngine,
@@ -114,7 +124,9 @@ class DriftActivity : ComponentActivity() {
             inputChannelProvider = { inputChannel },
             telemetryReceiver = telemetryReceiver,
             assistTelemetry = assistTelemetry,
-            telemetryLogger = telemetryLogger
+            telemetryLogger = telemetryLogger,
+            stintHub = stintHub,
+            stintLog = stintLog
         )
         // Forza "Data Out" listener: runs from the start so the chip / debug screen can be checked
         // before any steering is changed. The overlay restarts it when the port setting changes.
@@ -333,6 +345,8 @@ class DriftActivity : ComponentActivity() {
     private fun leaveDriftMode() {
         stopNetWatch()
         inputLoop.stop()
+        stintLog?.stop()
+        stintLog = null
         telemetryLogger.stop()
         telemetryExec.shutdownNow()
         telemetryReceiver.stop()
@@ -348,6 +362,8 @@ class DriftActivity : ComponentActivity() {
         super.onDestroy()
         stopNetWatch()
         inputLoop.stop()
+        stintLog?.stop()
+        stintLog = null
         telemetryLogger.stop()
         telemetryExec.shutdownNow()
         telemetryReceiver.stop()

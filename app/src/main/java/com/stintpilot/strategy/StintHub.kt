@@ -1,0 +1,30 @@
+package com.stintpilot.strategy
+
+/**
+ * Thread hand-off between the input thread (writes) and the UI / logger (reads). Holds only immutable
+ * values behind @Volatile fields, so a reader never sees a half-updated forecast.
+ */
+class StintHub {
+    companion object { const val PUBLISH_INTERVAL_NS = 100_000_000L } // 10 Hz
+
+    @Volatile var forecast: StintForecast = StintForecast.EMPTY
+        private set
+    /** Selected strategy mode. Written by the UI (mode cards), read by the input loop. */
+    @Volatile var mode: StrategyMode = StrategyMode.PUSH
+    /** The user's "this is a single-player session" confirmation. Never persisted; false after every launch. */
+    @Volatile var singlePlayerConfirmed: Boolean = false
+    /** Online flag reported by the game: [SessionGuard.NET_UNKNOWN] / NET_OFFLINE / NET_ONLINE. */
+    @Volatile var gameNetFlag: Int = SessionGuard.NET_UNKNOWN
+
+    private var lastPublishNs = 0L
+
+    /** Input thread only. Recomputes and publishes at most 10 times a second. */
+    fun publishIfDue(tracker: StintTracker, nowNs: Long) {
+        if (nowNs - lastPublishNs < PUBLISH_INTERVAL_NS) return
+        lastPublishNs = nowNs
+        forecast = tracker.forecast(mode)
+    }
+
+    fun guardVerdict(): SessionGuard.Verdict = SessionGuard.check(singlePlayerConfirmed, gameNetFlag)
+    fun guardText(): String = SessionGuard.describe(singlePlayerConfirmed, gameNetFlag)
+}

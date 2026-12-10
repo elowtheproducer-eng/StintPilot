@@ -20,6 +20,24 @@ import kotlin.math.sqrt
  *    towards the fit as laps accumulate. The prediction is re-anchored to the live wear reading every call.
  *  - Mode what-ifs scale burn and wear by [StrategyMode] multipliers.
  */
+/** One finished lap, as the tracker saw it. Percent values are of a full tank / fully worn tire. */
+data class LapSummary(
+    val lap: Int,
+    val lapTimeS: Float,
+    val distanceM: Float,
+    val fuelUsedPct: Float,
+    val wearEndWorstPct: Float,
+    val fuelClean: Boolean,
+    val tireClean: Boolean,
+    val counted: Boolean
+)
+
+/** Called on the thread that feeds [StintTracker.update]. Keep implementations non-blocking. */
+interface StintListener {
+    fun onLap(summary: LapSummary)
+    fun onEvent(text: String)
+}
+
 class StintTracker(profile: GameProfile = GameProfiles.UNSUPPORTED) {
     companion object {
         const val MAX_LAPS = 64
@@ -33,6 +51,8 @@ class StintTracker(profile: GameProfile = GameProfiles.UNSUPPORTED) {
 
     var profile: GameProfile = profile
         private set
+
+    @Volatile var listener: StintListener? = null
 
     // ---- stint state ----
     private var seen = false
@@ -107,6 +127,7 @@ class StintTracker(profile: GameProfile = GameProfiles.UNSUPPORTED) {
 
         // Session restart / new race: the lap counter went backwards or the odometer reset.
         if (t.lapNumber < lapNum || dist < lastDist - 50f) {
+            listener?.onEvent("session restart detected lap=${t.lapNumber} dist=$dist")
             val keepProfile = profile
             reset()
             profile = keepProfile
@@ -123,16 +144,18 @@ class StintTracker(profile: GameProfile = GameProfiles.UNSUPPORTED) {
         if (profile.fuelSupported && fuel - lastFuel > REFUEL_JUMP) {
             fuelLapClean = false
             lapStartFuel = fuel
+            listener?.onEvent("refuel detected fuel_pct=${fuel * 100f} lap=${t.lapNumber - profile.lapCounterBase + 1}")
         }
         if (profile.tireSupported && lastWear - wear > NEW_TIRE_DROP) {
             // Fresh tires: a new tire baseline starts here.
             tireLapClean = false
             wear0 = wear
             tireLaps = 0
+            listener?.onEvent("new tires detected wear_pct=${wear * 100f} lap=${t.lapNumber - profile.lapCounterBase + 1}")
         }
 
         if (t.lapNumber != lapNum) {
-            finishLap(fuel, wear, dist)
+            finishLap(fuel, wear, dist, t.lastLapS)
             lapNum = t.lapNumber
             lapStartFuel = fuel
             lapStartDist = dist
@@ -148,7 +171,7 @@ class StintTracker(profile: GameProfile = GameProfiles.UNSUPPORTED) {
         liveActive = true
     }
 
-    private fun finishLap(fuel: Float, wear: Float, dist: Float) {
+    private fun finishLap(fuel: Float, wear: Float, dist: Float, lapTimeS: Float) {
         val lapDist = dist - lapStartDist
         val longEnough = if (knownLapLen > 0f) lapDist >= MIN_LAP_FRACTION * knownLapLen
                          else lapDist >= MIN_LAP_METERS
@@ -162,6 +185,14 @@ class StintTracker(profile: GameProfile = GameProfiles.UNSUPPORTED) {
         if (longEnough && lapDist > 0f) {
             knownLapLen = if (knownLapLen == 0f) lapDist else knownLapLen + 0.3f * (lapDist - knownLapLen)
         }
+        val used = lapStartFuel - fuel
+        listener?.onLap(
+            LapSummary(
+                lap = lapNum - profile.lapCounterBase + 1, lapTimeS = lapTimeS, distanceM = lapDist,
+                fuelUsedPct = used * 100f, wearEndWorstPct = wear * 100f,
+                fuelClean = fuelLapClean, tireClean = tireLapClean, counted = longEnough
+            )
+        )
         if (tireLapClean && profile.tireSupported && longEnough && tireLaps < MAX_LAPS) {
             wearAtLapEnd[tireLaps] = wear
             tireLaps++

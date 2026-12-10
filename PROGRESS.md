@@ -15,11 +15,19 @@ Updated after every section. Each section ships: updated ZIP, updated .md files,
 - [x] 12 new unit tests (verified locally with kotlinc 2.1.0; Android/Gradle parts verified only by CI)
 - [x] Tracker wired into `DriftInputLoop` (4 lines)
 
+### Section 2 - Data path and always-on logging (this zip)
+- [x] `StintHub`: immutable forecast snapshot published at 10 Hz, selected mode, single-player confirm flag, game net flag
+- [x] `StintSessionLog`: always-on packet CSV (every parsed field, pad inputs, live forecast) + events log
+      (laps, refuel / new tires / restart, mode and settings changes, session guard state, closing counts)
+- [x] `StintTracker` listener (lap summaries and pit/restart events)
+- [x] `util/StintLogSink`: opens both files in `Downloads/StintPilot/` (falls back to app files dir)
+- [x] Wired in `DriftActivity` (opens on screen start, closes on leave) and `DriftInputLoop`
+- [x] 4 new unit tests (16 strategy tests total pass locally)
+- [ ] DEFERRED: F1 status/damage/lap/session packets (needs a real hex sample, offsets not guessed)
+- [x] `PROJECT_BRIEF.md` added so the zip alone is enough to continue
+
 ## Remaining
-- [ ] **Section 2 - Stint data path and logging**: publish forecast snapshots to the UI thread, always-on session
-      log in `Downloads/StintPilot/` (every packet field, every forecast, every setting change, session guard
-      state, online flag), per-lap summary CSV, F1 status/damage/lap/session packets (needs a hex sample)
-- [ ] **Section 3 - Pedal engine**: brake-lock prevention from slip ratio + wheel speed, throttle traction from
+- [ ] **Section 3 - Pedal engine** (next): brake-lock prevention from slip ratio + wheel speed, throttle traction from
       rear slip / combined slip / yaw, spin detection and throttle management, trail-brake aware, steering
       telemetry used to spot understeer
 - [ ] **Section 4 - Modes and profiles**: Tire Save / Fuel Save shaping of brake peak and throttle ramp, per-game
