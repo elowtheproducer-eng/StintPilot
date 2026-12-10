@@ -1,6 +1,7 @@
 package com.stintpilot.assist
 
 import com.stintpilot.telemetry.ForzaTelemetry
+import com.stintpilot.telemetry.GameKind
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.max
@@ -56,6 +57,7 @@ class PedalEngine {
     private var prevBeta = 0f
     private var betaDot = 0f
     private var lastPktSeq = -1L
+    private var prevBetaTsMs = 0
 
     fun reset() {
         brakeOut = 0f
@@ -72,6 +74,7 @@ class PedalEngine {
         prevBeta = 0f
         betaDot = 0f
         lastPktSeq = -1L
+        prevBetaTsMs = 0
     }
 
     /**
@@ -96,7 +99,9 @@ class PedalEngine {
         telemetryFresh: Boolean,
         enabled: Boolean,
         strength: Float = 1f,
-        shaping: PedalShaping = PedalShaping.PUSH
+        shaping: PedalShaping = PedalShaping.PUSH,
+        brakeScale: Float = 1f,
+        throttleScale: Float = 1f
     ) {
         val inBrake = rawBrake.coerceIn(0f, 1f)
         val inThrottle = rawThrottle.coerceIn(0f, 1f)
@@ -126,15 +131,21 @@ class PedalEngine {
         if (speed > 5f && t.vz > 1f) {
             val beta = atan2(t.vx, t.vz)
             if (t.seq != lastPktSeq) {
+                val tsDeltaMs = t.timestampMs - prevBetaTsMs
+                val pktDt = if (hasPrevBeta && tsDeltaMs in 4..150) tsDeltaMs / 1000f else max(dt, 0.016f)
                 if (hasPrevBeta) {
-                    val rawDot = (beta - prevBeta) / dt
+                    val rawDot = (beta - prevBeta) / pktDt
                     betaDot += 0.35f * (rawDot - betaDot)
                 }
                 prevBeta = beta
+                prevBetaTsMs = t.timestampMs
                 hasPrevBeta = true
                 lastPktSeq = t.seq
             }
-            val spinningOut = abs(beta) > 0.18f && (beta * betaDot > 0f) && abs(t.angVelY) > 0.45f
+            val isF1 = t.game == GameKind.F1
+            val spinBetaMin = if (isF1) 0.24f else 0.18f
+            val spinYawMin = if (isF1) 0.55f else 0.45f
+            val spinningOut = abs(beta) > spinBetaMin && (beta * betaDot > 0f) && abs(t.angVelY) > spinYawMin
             spinDetected = spinningOut
         } else {
             hasPrevBeta = false
@@ -158,7 +169,11 @@ class PedalEngine {
         // ---- 3. Brake-lock prevention ----
         var targetBrakeCap = 1f
         if (inBrake > 0.05f && speed > 5f) {
-            val lockThresh = if (isTrailBraking) -0.11f else -0.16f
+            val lockThresh = if (t.game == GameKind.F1) {
+                if (isTrailBraking) -0.16f else -0.22f
+            } else {
+                if (isTrailBraking) -0.11f else -0.16f
+            }
             val minRatio = min(min(t.ratioFL, t.ratioFR), min(t.ratioRL, t.ratioRR))
             val minWheelSpd = min(
                 min(abs(t.wheelSpeedFL), abs(t.wheelSpeedFR)),
@@ -191,8 +206,9 @@ class PedalEngine {
         var targetThrottleCap = 1f
         if (inThrottle > 0.05f && speed > 3f) {
             val rearSlip = max(t.ratioRL, t.ratioRR)
-            if (rearSlip > 0.12f) {
-                val excess = (rearSlip - 0.12f).coerceIn(0f, 0.6f)
+            val tcThresh = if (t.game == GameKind.F1) 0.22f else 0.12f
+            if (rearSlip > tcThresh) {
+                val excess = (rearSlip - tcThresh).coerceIn(0f, 0.6f)
                 targetThrottleCap = min(targetThrottleCap, (1f - excess * 1.3f).coerceIn(0.35f, 0.96f))
             }
             if (rearCombined > 1.05f) {
@@ -213,12 +229,17 @@ class PedalEngine {
 
         // ---- 5. Blend with strength & apply Section 4 mode shaping ----
         val s = strength.coerceIn(0f, 1f)
-        val assistedBrake = min(inBrake, brakeCap) * shaping.brakePeakMult.coerceIn(0.5f, 1.0f)
+        val bScale = brakeScale.coerceIn(0f, 1.5f)
+        val tScale = throttleScale.coerceIn(0f, 1.5f)
+        val effBrakeCap = (1f - (1f - brakeCap) * bScale).coerceIn(0.25f, 1f)
+        val effThrottleCap = (1f - (1f - throttleCap) * tScale).coerceIn(0.20f, 1f)
+
+        val assistedBrake = min(inBrake, effBrakeCap) * shaping.brakePeakMult.coerceIn(0.5f, 1.0f)
         val blendedBrake = inBrake + s * (assistedBrake - inBrake)
         brakeOut = blendedBrake.coerceIn(0f, 1f)
         brakeTrimmed = brakeOut < inBrake - 0.02f
 
-        val peakScaledThrottle = min(inThrottle, throttleCap) * shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+        val peakScaledThrottle = min(inThrottle, effThrottleCap) * shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
         val ramp = shaping.throttleRampPerSec
         shapedThrottle = if (ramp > 0f && peakScaledThrottle > shapedThrottle) {
             min(peakScaledThrottle, shapedThrottle + ramp * dt)

@@ -415,7 +415,7 @@ object ForzaPacket {
                 val kmh = u16(buf, base, len)
                 val mps = kmh / 3.6f
                 out.speed = mps
-                if (out.vz == 0f) out.vz = mps
+                if (out.vx == 0f && out.vz == 0f) out.vz = mps
                 out.accel = (f32(buf, base + 2, len).coerceIn(0f, 1f) * 255f).roundToInt()
                 out.steer = (f32(buf, base + 6, len).coerceIn(-1f, 1f) * 127f).roundToInt()
                 out.brake = (f32(buf, base + 10, len).coerceIn(0f, 1f) * 255f).roundToInt()

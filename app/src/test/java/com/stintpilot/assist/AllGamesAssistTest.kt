@@ -1,5 +1,6 @@
 package com.stintpilot.assist
 
+import com.stintpilot.settings.DriftSettings
 import com.stintpilot.strategy.GameProfiles
 import com.stintpilot.strategy.StrategyMode
 import com.stintpilot.telemetry.ForzaPacket
@@ -133,5 +134,48 @@ class AllGamesAssistTest {
                 assertTrue("Mode ${mode.name} in game $g should prevent brake lock", eng.brakeTrimmed && eng.brakeOut < 0.85f)
             }
         }
+    }
+
+    @Test
+    fun f1NormalSlipDoesNotOverTrimAndScalesWithSliders() {
+        val t = ForzaTelemetry().apply {
+            raceOn = 1
+            game = GameKind.F1
+            speed = 55f
+            vz = 55f
+            ratioFL = -0.15f
+            ratioRL = 0.16f
+            wheelSpeedFL = 48f; wheelSpeedFR = 55f; wheelSpeedRL = 62f; wheelSpeedRR = 55f
+            seq = 1L
+        }
+        val eng = PedalEngine()
+        eng.tick(1.0f, 1.0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true)
+        assertEquals(1.0f, eng.brakeOut, 1e-4f)
+        assertEquals(1.0f, eng.throttleOut, 1e-4f)
+
+        // With brakeScale = 0, even heavy lockup doesn't trigger ABS brake reduction
+        t.ratioFL = -0.40f
+        for (i in 2..15) {
+            t.seq = i.toLong()
+            eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, brakeScale = 0f)
+        }
+        assertEquals(1.0f, eng.brakeOut, 1e-4f)
+    }
+
+    @Test
+    fun autoSelectAndCopySaveDeleteProfilesWorkPerGame() {
+        DriftSettings.autoSwitchProfiles = true
+        val f1 = DriftSettings.autoSelectForGame(GameKind.F1)
+        assertTrue(f1 != null && f1.gameKind == GameKind.F1)
+        assertEquals("f1", DriftSettings.activePresetId)
+
+        val copy = DriftSettings.copyActivePreset("F1 Qualifying", GameKind.F1)
+        assertEquals("F1 Qualifying", copy.name)
+        assertEquals(GameKind.F1, copy.gameKind)
+
+        DriftSettings.updateActivePreset("F1 Race", GameKind.F1)
+        assertEquals("F1 Race", DriftSettings.activePreset().name)
+
+        assertTrue(DriftSettings.deletePreset(copy.id))
     }
 }

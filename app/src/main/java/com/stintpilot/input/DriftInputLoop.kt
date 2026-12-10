@@ -40,7 +40,7 @@ class DriftInputLoop(
     /** Forecast hand-off to the UI plus the mode / single-player state. */
     val stintHub: StintHub = StintHub(),
     /** Always-on session log; null when no sink could be opened. */
-    private val stintLog: StintSessionLog? = null,
+    @Volatile var stintLog: StintSessionLog? = null,
     private val profileStore: GameProfileStore? = null,
     private val onProfileStoreUpdated: (() -> Unit)? = null
 ) {
@@ -78,6 +78,7 @@ class DriftInputLoop(
     }
 
     private var lastStintSeq = -1L
+    private var lastAutoGameKind = com.stintpilot.telemetry.GameKind.UNKNOWN
     private var lastStintMode: Any? = null
     private var lastStintTuning: Any? = null
     private var stintGuardText = ""
@@ -137,11 +138,24 @@ class DriftInputLoop(
             val spAllowed = SessionGuard.assistsAllowed(stintHub.singlePlayerConfirmed, stintHub.gameNetFlag)
             val pedalTelemetryFresh = latestTelemetry != null && latestTelemetry.raceOn != 0 &&
                 latestTelemetry.rxNs != 0L && (nowNs - latestTelemetry.rxNs) < 250_000_000L
-            val modeShaping = PedalShaping(
-                brakePeakMult = activeMode.brakePeakMult,
-                throttleRampPerSec = activeMode.throttleRampPerSec,
-                throttlePeakMult = activeMode.throttlePeakMult
-            )
+            val assistCfg = tuning.assist
+            val modeShaping = when (activeMode) {
+                StrategyMode.PUSH -> PedalShaping(
+                    brakePeakMult = assistCfg.pushBrakePeak,
+                    throttleRampPerSec = 0f,
+                    throttlePeakMult = assistCfg.pushThrottlePeak
+                )
+                StrategyMode.TIRE_SAVE -> PedalShaping(
+                    brakePeakMult = assistCfg.tireSaveBrakePeak,
+                    throttleRampPerSec = assistCfg.tireSaveThrottleRamp,
+                    throttlePeakMult = assistCfg.tireSaveThrottlePeak
+                )
+                StrategyMode.FUEL_SAVE -> PedalShaping(
+                    brakePeakMult = assistCfg.fuelSaveBrakePeak,
+                    throttleRampPerSec = assistCfg.fuelSaveThrottleRamp,
+                    throttlePeakMult = assistCfg.fuelSaveThrottlePeak
+                )
+            }
             pedalEngine.tick(
                 rawBrake = physicalPad.lt,
                 rawThrottle = physicalPad.rt,
@@ -149,9 +163,11 @@ class DriftInputLoop(
                 dtSec = dtSec,
                 t = latestTelemetry,
                 telemetryFresh = pedalTelemetryFresh,
-                enabled = spAllowed && tuning.assist.pedalAssistEnabled,
-                strength = tuning.assist.pedalStrength,
-                shaping = modeShaping
+                enabled = spAllowed && assistCfg.pedalAssistEnabled,
+                strength = assistCfg.pedalStrength,
+                shaping = modeShaping,
+                brakeScale = assistCfg.brakeAssistScale,
+                throttleScale = assistCfg.throttleAssistScale
             )
             mergedState.buttons = physicalPad.buttonMask
             mergedState.lt = pedalEngine.brakeOut
@@ -191,6 +207,18 @@ class DriftInputLoop(
             }
             if (latestTelemetry != null && latestTelemetry.seq != lastStintSeq) {
                 lastStintSeq = latestTelemetry.seq
+                val gKind = latestTelemetry.game
+                if (gKind != com.stintpilot.telemetry.GameKind.UNKNOWN) {
+                    stintHub.activeGameKind = gKind
+                    if (gKind != lastAutoGameKind) {
+                        lastAutoGameKind = gKind
+                        val switched = DriftSettings.autoSelectForGame(gKind)
+                        if (switched != null) {
+                            stintLog?.event("profile auto_switched game=${DriftSettings.gameKindLabel(gKind)} preset=${switched.name}")
+                        }
+                    }
+                    stintHub.activePresetName = DriftSettings.activePreset().name
+                }
                 stintTracker.update(latestTelemetry)
                 stintPacket = latestTelemetry
             }

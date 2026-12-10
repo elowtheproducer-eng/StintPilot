@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.view.KeyEvent
 import com.stintpilot.assist.AssistTuning
+import com.stintpilot.telemetry.GameKind
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -114,7 +115,8 @@ data class DriftTuning(
 data class DriftPreset(
     val id: String,
     val name: String,
-    val tuning: DriftTuning
+    val tuning: DriftTuning,
+    val gameKind: Int = GameKind.UNKNOWN
 )
 
 object DriftSettings {
@@ -133,6 +135,7 @@ object DriftSettings {
     // Active Drift Mode tuning & lock
     @Volatile var tuning: DriftTuning = DriftTuning()
     @Volatile var settingsLocked: Boolean = false
+    @Volatile var autoSwitchProfiles: Boolean = true
     @Volatile var activePresetId: String = "forza_horizon"
     @Volatile var presets: List<DriftPreset> = defaultPresets()
 
@@ -140,6 +143,7 @@ object DriftSettings {
         DriftPreset(
             id = "forza_horizon",
             name = "Forza Horizon",
+            gameKind = GameKind.FORZA_HORIZON,
             tuning = DriftTuning(
                 maxRatePerSec = 2.4f,
                 rateCurveShape = 2.0f,
@@ -155,6 +159,7 @@ object DriftSettings {
         DriftPreset(
             id = "forza_motorsport",
             name = "Forza Motorsport",
+            gameKind = GameKind.FORZA_MOTORSPORT,
             tuning = DriftTuning(
                 maxRatePerSec = 2.1f,
                 rateCurveShape = 2.2f,
@@ -165,6 +170,32 @@ object DriftSettings {
                 outputInnerDeadzone = 0.02f,
                 snapRampMs = 110,
                 snapStickGateRadius = 0.22f
+            )
+        ),
+        DriftPreset(
+            id = "f1",
+            name = "EA F1",
+            gameKind = GameKind.F1,
+            tuning = DriftTuning(
+                assist = AssistTuning(
+                    pedalAssistEnabled = true,
+                    pedalStrength = 0.85f,
+                    brakeAssistScale = 0.85f,
+                    throttleAssistScale = 0.75f
+                )
+            )
+        ),
+        DriftPreset(
+            id = "dirt",
+            name = "DiRT / WRC / GRID",
+            gameKind = GameKind.DIRT,
+            tuning = DriftTuning(
+                assist = AssistTuning(
+                    pedalAssistEnabled = true,
+                    pedalStrength = 0.95f,
+                    brakeAssistScale = 0.90f,
+                    throttleAssistScale = 0.85f
+                )
             )
         ),
         DriftPreset(
@@ -217,6 +248,7 @@ object DriftSettings {
         osHintsEnabled = prefs.getBoolean("os_hints", true)
         wifiLowLatencyLock = prefs.getBoolean("wifi_lock", true)
         settingsLocked = prefs.getBoolean("settings_locked", false)
+        autoSwitchProfiles = prefs.getBoolean("auto_switch_profiles", true)
         activePresetId = prefs.getString("active_preset_id", "forza_horizon") ?: "forza_horizon"
 
         val tuningStr = prefs.getString("active_tuning", null)
@@ -231,15 +263,31 @@ object DriftSettings {
                 val loaded = ArrayList<DriftPreset>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
+                    val id = o.getString("id")
+                    val gk = if (o.has("gameKind")) o.optInt("gameKind", GameKind.UNKNOWN) else inferGameKind(id)
                     loaded += DriftPreset(
-                        id = o.getString("id"),
+                        id = id,
                         name = o.getString("name"),
-                        tuning = DriftTuning.fromJson(o.getJSONObject("tuning"))
+                        tuning = DriftTuning.fromJson(o.getJSONObject("tuning")),
+                        gameKind = gk
                     )
+                }
+                for (def in defaultPresets()) {
+                    if (def.gameKind != GameKind.UNKNOWN && loaded.none { it.gameKind == def.gameKind }) {
+                        loaded += def
+                    }
                 }
                 if (loaded.isNotEmpty()) presets = loaded
             }
         }
+    }
+
+    private fun inferGameKind(id: String): Int = when {
+        id.contains("horizon") -> GameKind.FORZA_HORIZON
+        id.contains("motorsport") -> GameKind.FORZA_MOTORSPORT
+        id == "f1" || id.startsWith("f1_") -> GameKind.F1
+        id == "dirt" || id.startsWith("dirt_") -> GameKind.DIRT
+        else -> GameKind.UNKNOWN
     }
 
     fun save() {
@@ -249,6 +297,7 @@ object DriftSettings {
                 put(JSONObject().apply {
                     put("id", p.id)
                     put("name", p.name)
+                    put("gameKind", p.gameKind)
                     put("tuning", p.tuning.toJson())
                 })
             }
@@ -262,12 +311,20 @@ object DriftSettings {
             .putBoolean("os_hints", osHintsEnabled)
             .putBoolean("wifi_lock", wifiLowLatencyLock)
             .putBoolean("settings_locked", settingsLocked)
+            .putBoolean("auto_switch_profiles", autoSwitchProfiles)
             .putString("active_preset_id", activePresetId)
             .putString("active_tuning", tuning.toJson().toString())
             .putString("presets_json", presetsArr.toString())
             .apply()
     }
 
+    @Synchronized
+    fun activePreset(): DriftPreset =
+        presets.firstOrNull { it.id == activePresetId }
+            ?: presets.firstOrNull()
+            ?: DriftPreset("custom", "Custom", tuning, GameKind.UNKNOWN)
+
+    @Synchronized
     fun selectPreset(presetId: String) {
         val match = presets.firstOrNull { it.id == presetId } ?: return
         activePresetId = match.id
@@ -275,12 +332,103 @@ object DriftSettings {
         save()
     }
 
-    fun saveCurrentAsPreset(name: String) {
+    @Synchronized
+    fun updateActiveTuning(transform: (DriftTuning) -> DriftTuning) {
+        val next = transform(tuning)
+        tuning = next
+        val updated = presets.toMutableList()
+        val idx = updated.indexOfFirst { it.id == activePresetId }
+        if (idx >= 0) {
+            updated[idx] = updated[idx].copy(tuning = next)
+            presets = updated
+        }
+        save()
+    }
+
+    @Synchronized
+    fun updateActivePreset(name: String, gameKind: Int) {
+        val clean = name.trim().ifEmpty { activePreset().name }
+        val updated = presets.toMutableList()
+        val idx = updated.indexOfFirst { it.id == activePresetId }
+        if (idx >= 0) {
+            updated[idx] = updated[idx].copy(name = clean, gameKind = gameKind, tuning = tuning)
+            presets = updated
+            save()
+        }
+    }
+
+    @Synchronized
+    fun copyActivePreset(newName: String, gameKind: Int): DriftPreset {
+        val clean = newName.trim().ifEmpty { "${activePreset().name} Copy" }
+        val baseId = clean.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "custom" }
+        var id = baseId
+        var n = 2
+        while (presets.any { it.id == id }) {
+            id = "${baseId}_${n++}"
+        }
+        val item = DriftPreset(id = id, name = clean, tuning = tuning, gameKind = gameKind)
+        presets = presets + item
+        activePresetId = id
+        save()
+        return item
+    }
+
+    @Synchronized
+    fun deletePreset(presetId: String): Boolean {
+        if (presets.size <= 1) return false
+        val updated = presets.filterNot { it.id == presetId }
+        if (updated.size == presets.size) return false
+        presets = updated
+        if (activePresetId == presetId) {
+            val first = updated.first()
+            activePresetId = first.id
+            tuning = first.tuning
+        }
+        save()
+        return true
+    }
+
+    @Synchronized
+    fun autoSelectForGame(gameKind: Int): DriftPreset? {
+        if (!autoSwitchProfiles || gameKind == GameKind.UNKNOWN) return null
+        val cur = presets.firstOrNull { it.id == activePresetId }
+        if (cur != null && cur.gameKind == gameKind) return null
+        val match = presets.firstOrNull { it.gameKind == gameKind }
+        if (match != null) {
+            activePresetId = match.id
+            tuning = match.tuning
+            save()
+            return match
+        }
+        val def = defaultPresets().firstOrNull { it.gameKind == gameKind }
+            ?: DriftPreset(
+                id = "game_$gameKind",
+                name = gameKindLabel(gameKind),
+                tuning = tuning,
+                gameKind = gameKind
+            )
+        presets = presets + def
+        activePresetId = def.id
+        tuning = def.tuning
+        save()
+        return def
+    }
+
+    fun gameKindLabel(kind: Int): String = when (kind) {
+        GameKind.FORZA_HORIZON -> "Forza Horizon"
+        GameKind.FORZA_MOTORSPORT -> "Forza Motorsport"
+        GameKind.F1 -> "EA F1"
+        GameKind.DIRT -> "DiRT / WRC / GRID"
+        else -> "Any / Custom"
+    }
+
+    @Synchronized
+    fun saveCurrentAsPreset(name: String, gameKind: Int = GameKind.UNKNOWN) {
         val clean = name.trim().ifEmpty { "Custom" }
         val id = clean.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "custom" }
         val updated = presets.toMutableList()
         val existingIdx = updated.indexOfFirst { it.id == id }
-        val item = DriftPreset(id = id, name = clean, tuning = tuning)
+        val item = DriftPreset(id = id, name = clean, tuning = tuning, gameKind = gameKind)
         if (existingIdx >= 0) {
             updated[existingIdx] = item
         } else {

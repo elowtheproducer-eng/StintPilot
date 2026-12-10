@@ -58,7 +58,18 @@ data class AssistTuning(
     val csTuneVersion: Int = CS_TUNE_VERSION, // bumps when defaults are retuned; older saves get the new ones
     // ---- StintPilot Pedal Engine (Section 3) ----
     val pedalAssistEnabled: Boolean = true,
-    val pedalStrength: Float = 1.0f
+    val pedalStrength: Float = 1.0f,
+    val brakeAssistScale: Float = 1.0f,
+    val throttleAssistScale: Float = 1.0f,
+    // ---- Per-Mode Pedal Shaping Sliders (Section 4) ----
+    val pushBrakePeak: Float = 1.00f,
+    val pushThrottlePeak: Float = 1.00f,
+    val tireSaveBrakePeak: Float = 0.92f,
+    val tireSaveThrottlePeak: Float = 0.96f,
+    val tireSaveThrottleRamp: Float = 3.5f,
+    val fuelSaveBrakePeak: Float = 0.95f,
+    val fuelSaveThrottlePeak: Float = 0.88f,
+    val fuelSaveThrottleRamp: Float = 2.8f
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("mode", mode.name)
@@ -98,6 +109,16 @@ data class AssistTuning(
         put("csTuneVersion", csTuneVersion)
         put("pedalAssistEnabled", pedalAssistEnabled)
         put("pedalStrength", pedalStrength.toDouble())
+        put("brakeAssistScale", brakeAssistScale.toDouble())
+        put("throttleAssistScale", throttleAssistScale.toDouble())
+        put("pushBrakePeak", pushBrakePeak.toDouble())
+        put("pushThrottlePeak", pushThrottlePeak.toDouble())
+        put("tireSaveBrakePeak", tireSaveBrakePeak.toDouble())
+        put("tireSaveThrottlePeak", tireSaveThrottlePeak.toDouble())
+        put("tireSaveThrottleRamp", tireSaveThrottleRamp.toDouble())
+        put("fuelSaveBrakePeak", fuelSaveBrakePeak.toDouble())
+        put("fuelSaveThrottlePeak", fuelSaveThrottlePeak.toDouble())
+        put("fuelSaveThrottleRamp", fuelSaveThrottleRamp.toDouble())
     }
 
     companion object {
@@ -179,7 +200,17 @@ data class AssistTuning(
                 csCatchSens = f(obj, "csCatchSens", 1.0f, 0.5f, 3f),
                 csTuneVersion = CS_TUNE_VERSION,
                 pedalAssistEnabled = obj.optBoolean("pedalAssistEnabled", true),
-                pedalStrength = f(obj, "pedalStrength", 1.0f, 0f, 1f)
+                pedalStrength = f(obj, "pedalStrength", 1.0f, 0f, 1f),
+                brakeAssistScale = f(obj, "brakeAssistScale", 1.0f, 0f, 1.5f),
+                throttleAssistScale = f(obj, "throttleAssistScale", 1.0f, 0f, 1.5f),
+                pushBrakePeak = f(obj, "pushBrakePeak", 1.00f, 0.50f, 1.00f),
+                pushThrottlePeak = f(obj, "pushThrottlePeak", 1.00f, 0.50f, 1.00f),
+                tireSaveBrakePeak = f(obj, "tireSaveBrakePeak", 0.92f, 0.50f, 1.00f),
+                tireSaveThrottlePeak = f(obj, "tireSaveThrottlePeak", 0.96f, 0.50f, 1.00f),
+                tireSaveThrottleRamp = f(obj, "tireSaveThrottleRamp", 3.5f, 0f, 10f),
+                fuelSaveBrakePeak = f(obj, "fuelSaveBrakePeak", 0.95f, 0.50f, 1.00f),
+                fuelSaveThrottlePeak = f(obj, "fuelSaveThrottlePeak", 0.88f, 0.50f, 1.00f),
+                fuelSaveThrottleRamp = f(obj, "fuelSaveThrottleRamp", 2.8f, 0f, 10f)
             )
         }
     }

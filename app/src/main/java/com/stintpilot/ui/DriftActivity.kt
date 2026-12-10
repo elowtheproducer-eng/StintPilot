@@ -61,7 +61,8 @@ class DriftActivity : ComponentActivity() {
     private val telemetryReceiver = TelemetryReceiver()
     private val stintHub = com.stintpilot.strategy.StintHub()
     private var stintLog: com.stintpilot.strategy.StintSessionLog? = null
-    @Volatile private var stintLogPath: String = ""
+    private var stintLogPath by mutableStateOf("")
+    private var logRecording by mutableStateOf(false)
     private lateinit var rumble: RumbleOutput
 
     @Volatile private var inputChannel: InputChannel? = null
@@ -96,6 +97,7 @@ class DriftActivity : ComponentActivity() {
         com.stintpilot.util.StintLogSink.open(this, "single_player_guard=" + stintHub.guardText() + "\n")?.let { (log, path) ->
             stintLog = log
             stintLogPath = path
+            logRecording = true
             log.start()
             log.event("session start log=$path")
         }
@@ -148,6 +150,10 @@ class DriftActivity : ComponentActivity() {
                         linkStatus = linkStatus,
                         rttMs = rttMs,
                         telemetryReceiver = telemetryReceiver,
+                        logRecording = logRecording,
+                        logPath = stintLogPath,
+                        onStartLog = { startSessionLog() },
+                        onStopLog = { stopSessionLog() },
                         onTelemetryPortChanged = { port, ip ->
                             telemetryExec.execute { telemetryReceiver.configure(port, ip) }
                         },
@@ -288,11 +294,28 @@ class DriftActivity : ComponentActivity() {
         multicastLock = null
     }
 
+    private fun startSessionLog() {
+        stopSessionLog()
+        com.stintpilot.util.StintLogSink.open(this, "single_player_guard=" + stintHub.guardText() + "\n")?.let { (log, path) ->
+            stintLog = log
+            stintLogPath = path
+            logRecording = true
+            log.start()
+            log.event("session start log=$path (manual)")
+            inputLoop.stintLog = log
+        }
+    }
+
+    private fun stopSessionLog() {
+        inputLoop.stintLog = null
+        stopSessionLog()
+        logRecording = false
+    }
+
     private fun leaveDriftMode() {
         stopNetWatch()
         inputLoop.stop()
-        stintLog?.stop()
-        stintLog = null
+        stopSessionLog()
         telemetryExec.shutdownNow()
         telemetryReceiver.stop()
         rumble.stop()
@@ -306,8 +329,7 @@ class DriftActivity : ComponentActivity() {
         super.onDestroy()
         stopNetWatch()
         inputLoop.stop()
-        stintLog?.stop()
-        stintLog = null
+        stopSessionLog()
         telemetryExec.shutdownNow()
         telemetryReceiver.stop()
         rumble.stop()

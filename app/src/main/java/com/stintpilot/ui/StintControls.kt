@@ -24,6 +24,7 @@ import com.stintpilot.strategy.GameProfiles
 import com.stintpilot.strategy.HudModel
 import com.stintpilot.strategy.StintHub
 import com.stintpilot.strategy.StrategyMode
+import com.stintpilot.telemetry.GameKind
 import com.stintpilot.telemetry.NetInfo
 import com.stintpilot.telemetry.TelemetryReceiver
 import com.stintpilot.voice.*
@@ -37,6 +38,10 @@ fun StintControls(
     linkStatus: String = "",
     rttMs: Float = 0f,
     telemetryReceiver: TelemetryReceiver? = null,
+    logRecording: Boolean = false,
+    logPath: String = "",
+    onStartLog: (() -> Unit)? = null,
+    onStopLog: (() -> Unit)? = null,
     onTelemetryPortChanged: ((Int, String) -> Unit)? = null,
     onSelfTest: (() -> Unit)? = null,
     onLeave: (() -> Unit)? = null,
@@ -48,6 +53,7 @@ fun StintControls(
     var open by remember { mutableStateOf(false) }
     var profilesOpen by remember { mutableStateOf(false) }
     var telemetryOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(prefs.getString("folder", null)) }
     var provider by remember { mutableStateOf(TtsProvider.valueOf(prefs.getString("provider", "SPEECHIFY")!!)) }
     var key by remember { mutableStateOf(prefs.getString("key_${provider.name}", "")!!) }
@@ -136,8 +142,9 @@ fun StintControls(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Button(onClick = { hub.resetRequested = true; play("stint_reset") }) { Text("RESET STINT") }
+        OutlinedButton(onClick = { settingsOpen = true }) { Text("Settings") }
         OutlinedButton(onClick = { open = true }) { Text("Voice") }
-        OutlinedButton(onClick = { profilesOpen = true }) { Text("Profiles") }
+        OutlinedButton(onClick = { profilesOpen = true }) { Text("Strategy") }
         if (telemetryReceiver != null) {
             OutlinedButton(onClick = { telemetryOpen = true }) {
                 val pps = telemetryReceiver.packetsPerSec
@@ -192,6 +199,17 @@ fun StintControls(
             onPortChanged = { port, ip -> onTelemetryPortChanged?.invoke(port, ip) },
             onSelfTest = { onSelfTest?.invoke() },
             onDismiss = { telemetryOpen = false }
+        )
+    }
+
+    if (settingsOpen) {
+        SettingsAndProfilesDialog(
+            hub = hub,
+            logRecording = logRecording,
+            logPath = logPath,
+            onStartLog = onStartLog,
+            onStopLog = onStopLog,
+            onDismiss = { settingsOpen = false }
         )
     }
 }
@@ -340,4 +358,259 @@ private fun GameProfileDialog(hub: StintHub, onDismiss: () -> Unit) {
             }
         }
     )
+}
+
+@Composable
+private fun SettingsAndProfilesDialog(
+    hub: StintHub,
+    logRecording: Boolean,
+    logPath: String,
+    onStartLog: (() -> Unit)?,
+    onStopLog: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    var tick by remember { mutableStateOf(0) }
+    val presets = remember(tick) { DriftSettings.presets }
+    val active = remember(tick) { DriftSettings.activePreset() }
+    var autoSwitch by remember(tick) { mutableStateOf(DriftSettings.autoSwitchProfiles) }
+    var nameText by remember(active.id, tick) { mutableStateOf(active.name) }
+    var boundKind by remember(active.id, tick) { mutableStateOf(active.gameKind) }
+    var selectedMode by remember { mutableStateOf(hub.mode) }
+    var statusMsg by remember { mutableStateOf("") }
+
+    val assist = remember(tick) { DriftSettings.tuning.assist }
+    var pedalStrength by remember(active.id, tick) { mutableStateOf(assist.pedalStrength) }
+    var brakeScale by remember(active.id, tick) { mutableStateOf(assist.brakeAssistScale) }
+    var throttleScale by remember(active.id, tick) { mutableStateOf(assist.throttleAssistScale) }
+
+    var pushBrake by remember(active.id, tick) { mutableStateOf(assist.pushBrakePeak) }
+    var pushThrottle by remember(active.id, tick) { mutableStateOf(assist.pushThrottlePeak) }
+    var tireBrake by remember(active.id, tick) { mutableStateOf(assist.tireSaveBrakePeak) }
+    var tireThrottle by remember(active.id, tick) { mutableStateOf(assist.tireSaveThrottlePeak) }
+    var tireRamp by remember(active.id, tick) { mutableStateOf(assist.tireSaveThrottleRamp) }
+    var fuelBrake by remember(active.id, tick) { mutableStateOf(assist.fuelSaveBrakePeak) }
+    var fuelThrottle by remember(active.id, tick) { mutableStateOf(assist.fuelSaveThrottlePeak) }
+    var fuelRamp by remember(active.id, tick) { mutableStateOf(assist.fuelSaveThrottleRamp) }
+
+    fun pushSlidersToSettings() {
+        DriftSettings.updateActiveTuning { cur ->
+            cur.copy(
+                assist = cur.assist.copy(
+                    pedalStrength = pedalStrength,
+                    brakeAssistScale = brakeScale,
+                    throttleAssistScale = throttleScale,
+                    pushBrakePeak = pushBrake,
+                    pushThrottlePeak = pushThrottle,
+                    tireSaveBrakePeak = tireBrake,
+                    tireSaveThrottlePeak = tireThrottle,
+                    tireSaveThrottleRamp = tireRamp,
+                    fuelSaveBrakePeak = fuelBrake,
+                    fuelSaveThrottlePeak = fuelThrottle,
+                    fuelSaveThrottleRamp = fuelRamp
+                )
+            )
+        }
+    }
+
+    val gameChoices = listOf(
+        GameKind.FORZA_MOTORSPORT to "Forza Motorsport",
+        GameKind.FORZA_HORIZON to "Forza Horizon",
+        GameKind.F1 to "EA F1",
+        GameKind.DIRT to "DiRT / WRC / GRID",
+        GameKind.UNKNOWN to "Any / Custom"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Settings, Profiles & Sliders") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // ---- 1. Session Logging ----
+                Text("Session Logging", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (logRecording) "Recording: $logPath" else "Stopped (no active log)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onStartLog?.invoke() },
+                        enabled = onStartLog != null
+                    ) { Text(if (logRecording) "Restart Log" else "Start Log") }
+                    OutlinedButton(
+                        onClick = { onStopLog?.invoke() },
+                        enabled = logRecording && onStopLog != null
+                    ) { Text("Stop Log") }
+                }
+
+                HorizontalDivider()
+
+                // ---- 2. Per-Game Profiles ----
+                Text("Game Profiles", style = MaterialTheme.typography.titleSmall)
+                val detected = if (hub.activeGameKind == GameKind.UNKNOWN) "Waiting for UDP..."
+                    else DriftSettings.gameKindLabel(hub.activeGameKind)
+                Text("Detected game: $detected  |  Active: ${active.name}", style = MaterialTheme.typography.bodySmall)
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Auto-switch profile per game", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = autoSwitch, onCheckedChange = {
+                        autoSwitch = it
+                        DriftSettings.autoSwitchProfiles = it
+                        DriftSettings.save()
+                    })
+                }
+
+                // Profile selector
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        presets.chunked(2).forEach { rowPresets ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                rowPresets.forEach { p ->
+                                    val sel = p.id == active.id
+                                    FilterChip(
+                                        selected = sel,
+                                        onClick = {
+                                            DriftSettings.selectPreset(p.id)
+                                            tick++
+                                            statusMsg = "Selected ${p.name}"
+                                        },
+                                        label = { Text(p.name, maxLines = 1) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = nameText,
+                    onValueChange = { nameText = it },
+                    label = { Text("Profile Name") },
+                    singleLine = true
+                )
+                Text("Bind to Game:", style = MaterialTheme.typography.labelMedium)
+                gameChoices.chunked(2).forEach { rowGames ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        rowGames.forEach { (kind, label) ->
+                            FilterChip(
+                                selected = boundKind == kind,
+                                onClick = { boundKind = kind },
+                                label = { Text(label, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = {
+                        DriftSettings.updateActivePreset(nameText, boundKind)
+                        tick++
+                        statusMsg = "Saved profile."
+                    }) { Text("Save") }
+                    OutlinedButton(onClick = {
+                        val copyName = if (nameText.trim() == active.name) "${active.name} Copy" else nameText
+                        val created = DriftSettings.copyActivePreset(copyName, boundKind)
+                        tick++
+                        statusMsg = "Copied to ${created.name}"
+                    }) { Text("Copy") }
+                    OutlinedButton(
+                        enabled = presets.size > 1,
+                        onClick = {
+                            if (DriftSettings.deletePreset(active.id)) {
+                                tick++
+                                statusMsg = "Deleted profile."
+                            }
+                        }
+                    ) { Text("Delete") }
+                }
+                if (statusMsg.isNotEmpty()) Text(statusMsg, style = MaterialTheme.typography.bodySmall)
+
+                HorizontalDivider()
+
+                // ---- 3. App & Mode Input Sliders ----
+                Text("Input Assist Sliders", style = MaterialTheme.typography.titleSmall)
+                SliderRow("Overall Assist Strength", pedalStrength, 0f..1f, "${(pedalStrength * 100).toInt()}%") {
+                    pedalStrength = it; pushSlidersToSettings()
+                }
+                SliderRow("ABS / Brake Lock Strength", brakeScale, 0f..1.5f, "${(brakeScale * 100).toInt()}%") {
+                    brakeScale = it; pushSlidersToSettings()
+                }
+                SliderRow("TC / Spin Throttle Strength", throttleScale, 0f..1.5f, "${(throttleScale * 100).toInt()}%") {
+                    throttleScale = it; pushSlidersToSettings()
+                }
+
+                Text("Mode Input Shaping", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StrategyMode.values().forEach { m ->
+                        FilterChip(
+                            selected = selectedMode == m,
+                            onClick = { selectedMode = m },
+                            label = { Text(m.label) }
+                        )
+                    }
+                }
+                when (selectedMode) {
+                    StrategyMode.PUSH -> {
+                        SliderRow("Push Brake Peak", pushBrake, 0.50f..1.00f, "${(pushBrake * 100).toInt()}%") {
+                            pushBrake = it; pushSlidersToSettings()
+                        }
+                        SliderRow("Push Throttle Peak", pushThrottle, 0.50f..1.00f, "${(pushThrottle * 100).toInt()}%") {
+                            pushThrottle = it; pushSlidersToSettings()
+                        }
+                    }
+                    StrategyMode.TIRE_SAVE -> {
+                        SliderRow("Tire Save Brake Peak", tireBrake, 0.50f..1.00f, "${(tireBrake * 100).toInt()}%") {
+                            tireBrake = it; pushSlidersToSettings()
+                        }
+                        SliderRow("Tire Save Throttle Peak", tireThrottle, 0.50f..1.00f, "${(tireThrottle * 100).toInt()}%") {
+                            tireThrottle = it; pushSlidersToSettings()
+                        }
+                        SliderRow("Throttle Ramp (0=Instant)", tireRamp, 0f..10f,
+                            if (tireRamp < 0.1f) "Instant" else String.format(Locale.US, "%.1f/s", tireRamp)) {
+                            tireRamp = it; pushSlidersToSettings()
+                        }
+                    }
+                    StrategyMode.FUEL_SAVE -> {
+                        SliderRow("Fuel Save Brake Peak", fuelBrake, 0.50f..1.00f, "${(fuelBrake * 100).toInt()}%") {
+                            fuelBrake = it; pushSlidersToSettings()
+                        }
+                        SliderRow("Fuel Save Throttle Peak", fuelThrottle, 0.50f..1.00f, "${(fuelThrottle * 100).toInt()}%") {
+                            fuelThrottle = it; pushSlidersToSettings()
+                        }
+                        SliderRow("Throttle Ramp (0=Instant)", fuelRamp, 0f..10f,
+                            if (fuelRamp < 0.1f) "Instant" else String.format(Locale.US, "%.1f/s", fuelRamp)) {
+                            fuelRamp = it; pushSlidersToSettings()
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueLabel: String,
+    onValueChange: (Float) -> Unit
+) {
+    Column {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodySmall)
+            Text(valueLabel, style = MaterialTheme.typography.bodySmall)
+        }
+        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onValueChange, valueRange = range)
+    }
 }
