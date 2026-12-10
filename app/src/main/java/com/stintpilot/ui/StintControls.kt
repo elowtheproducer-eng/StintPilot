@@ -219,7 +219,7 @@ private fun TelemetryDialog(
                     Text("Error: ${receiver.errorMessage}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 if (nets.isNotEmpty()) {
-                    Text("Phone IPs: ${nets.joinToString { "${it.label}=${it.ip}" }}", style = MaterialTheme.typography.bodySmall)
+                    Text("Phone IPs: ${nets.joinToString { "${it.kind.label}=${it.ip}" }}", style = MaterialTheme.typography.bodySmall)
                 }
                 if (receiver.selfTestResult.isNotBlank()) {
                     Text("Self-test: ${receiver.selfTestResult}", style = MaterialTheme.typography.bodySmall)
