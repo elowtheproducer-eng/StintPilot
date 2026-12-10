@@ -21,7 +21,13 @@ class StintHub {
     /** Set when per-game profile overrides change in the UI. */
     @Volatile var profileReloadRequested: Boolean = false
     @Volatile var activeGameKind: Int = com.stintpilot.telemetry.GameKind.UNKNOWN
-    @Volatile var activePresetName: String = "" 
+    @Volatile var activePresetName: String = ""
+    @Volatile var liveRawRt: Float = 0f
+    @Volatile var liveRawLt: Float = 0f
+    @Volatile var liveOutRt: Float = 0f
+    @Volatile var liveOutLt: Float = 0f
+    @Volatile var liveGameRt: Float = 0f
+    @Volatile var liveGameLt: Float = 0f
 
     private var lastPublishNs = 0L
 

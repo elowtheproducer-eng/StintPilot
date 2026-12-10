@@ -156,9 +156,11 @@ class DriftInputLoop(
                     throttlePeakMult = assistCfg.fuelSaveThrottlePeak
                 )
             }
+            val calBrake = (physicalPad.lt / assistCfg.brakeInputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
+            val calThrottle = (physicalPad.rt / assistCfg.throttleInputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             pedalEngine.tick(
-                rawBrake = physicalPad.lt,
-                rawThrottle = physicalPad.rt,
+                rawBrake = calBrake,
+                rawThrottle = calThrottle,
                 rawSteer = rawSteerX,
                 dtSec = dtSec,
                 t = latestTelemetry,
@@ -169,9 +171,11 @@ class DriftInputLoop(
                 brakeScale = assistCfg.brakeAssistScale,
                 throttleScale = assistCfg.throttleAssistScale
             )
+            val outBrake = (pedalEngine.brakeOut / assistCfg.brakeOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
+            val outThrottle = (pedalEngine.throttleOut / assistCfg.throttleOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             mergedState.buttons = physicalPad.buttonMask
-            mergedState.lt = pedalEngine.brakeOut
-            mergedState.rt = pedalEngine.throttleOut
+            mergedState.lt = outBrake
+            mergedState.rt = outThrottle
             mergedState.lx = physicalPad.lx
             mergedState.ly = physicalPad.ly
             mergedState.rx = physicalPad.rx
@@ -221,6 +225,14 @@ class DriftInputLoop(
                 }
                 stintTracker.update(latestTelemetry)
                 stintPacket = latestTelemetry
+            }
+            stintHub.liveRawLt = physicalPad.lt
+            stintHub.liveRawRt = physicalPad.rt
+            stintHub.liveOutLt = outBrake
+            stintHub.liveOutRt = outThrottle
+            if (latestTelemetry != null) {
+                stintHub.liveGameLt = (latestTelemetry.brake / 255f).coerceIn(0f, 1f)
+                stintHub.liveGameRt = (latestTelemetry.accel / 255f).coerceIn(0f, 1f)
             }
             stintHub.publishIfDue(stintTracker, nowNs, profileStore)
             val log = stintLog

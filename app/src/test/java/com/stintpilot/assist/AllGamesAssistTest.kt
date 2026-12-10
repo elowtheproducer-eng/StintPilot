@@ -179,4 +179,24 @@ class AllGamesAssistTest {
 
         assertTrue(DriftSettings.deletePreset(copy.id))
     }
+
+    @Test
+    fun triggerCalibrationJsonRoundTripsAndScalesToFull() {
+        val a = AssistTuning(
+            throttleInputMax = 0.82f,
+            brakeInputMax = 0.85f,
+            throttleOutputMax = 0.88f,
+            brakeOutputMax = 0.90f
+        )
+        val restored = AssistTuning.fromJson(a.toJson())
+        assertEquals(0.82f, restored.throttleInputMax, 1e-4f)
+        assertEquals(0.85f, restored.brakeInputMax, 1e-4f)
+        assertEquals(0.88f, restored.throttleOutputMax, 1e-4f)
+        assertEquals(0.90f, restored.brakeOutputMax, 1e-4f)
+
+        val calIn = (0.82f / restored.throttleInputMax).coerceIn(0f, 1f)
+        assertEquals(1.0f, calIn, 1e-4f)
+        val calOut = (0.88f / restored.throttleOutputMax).coerceIn(0f, 1f)
+        assertEquals(1.0f, calOut, 1e-4f)
+    }
 }

@@ -69,7 +69,12 @@ data class AssistTuning(
     val tireSaveThrottleRamp: Float = 3.5f,
     val fuelSaveBrakePeak: Float = 0.95f,
     val fuelSaveThrottlePeak: Float = 0.88f,
-    val fuelSaveThrottleRamp: Float = 2.8f
+    val fuelSaveThrottleRamp: Float = 2.8f,
+    // ---- Trigger Input & Output 100% Calibration ----
+    val throttleInputMax: Float = 1.00f,
+    val brakeInputMax: Float = 1.00f,
+    val throttleOutputMax: Float = 1.00f,
+    val brakeOutputMax: Float = 1.00f
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("mode", mode.name)
@@ -119,6 +124,10 @@ data class AssistTuning(
         put("fuelSaveBrakePeak", fuelSaveBrakePeak.toDouble())
         put("fuelSaveThrottlePeak", fuelSaveThrottlePeak.toDouble())
         put("fuelSaveThrottleRamp", fuelSaveThrottleRamp.toDouble())
+        put("throttleInputMax", throttleInputMax.toDouble())
+        put("brakeInputMax", brakeInputMax.toDouble())
+        put("throttleOutputMax", throttleOutputMax.toDouble())
+        put("brakeOutputMax", brakeOutputMax.toDouble())
     }
 
     companion object {
@@ -210,7 +219,11 @@ data class AssistTuning(
                 tireSaveThrottleRamp = f(obj, "tireSaveThrottleRamp", 3.5f, 0f, 10f),
                 fuelSaveBrakePeak = f(obj, "fuelSaveBrakePeak", 0.95f, 0.50f, 1.00f),
                 fuelSaveThrottlePeak = f(obj, "fuelSaveThrottlePeak", 0.88f, 0.50f, 1.00f),
-                fuelSaveThrottleRamp = f(obj, "fuelSaveThrottleRamp", 2.8f, 0f, 10f)
+                fuelSaveThrottleRamp = f(obj, "fuelSaveThrottleRamp", 2.8f, 0f, 10f),
+                throttleInputMax = f(obj, "throttleInputMax", 1.00f, 0.50f, 1.00f),
+                brakeInputMax = f(obj, "brakeInputMax", 1.00f, 0.50f, 1.00f),
+                throttleOutputMax = f(obj, "throttleOutputMax", 1.00f, 0.50f, 1.00f),
+                brakeOutputMax = f(obj, "brakeOutputMax", 1.00f, 0.50f, 1.00f)
             )
         }
     }

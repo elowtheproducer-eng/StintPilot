@@ -266,6 +266,40 @@ private fun TelemetryDialog(
                     }) { Text("Apply") }
                     OutlinedButton(onClick = onSelfTest) { Text("Self-Test") }
                 }
+                HorizontalDivider()
+
+                // ---- 4. Trigger Input & Output 100% Calibration ----
+                Text("Trigger 100% Calibration", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Throttle: Pad ${(liveRawRt * 100).toInt()}% -> Xbox ${(liveOutRt * 100).toInt()}% -> Game ${(liveGameRt * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Brake: Pad ${(liveRawLt * 100).toInt()}% -> Xbox ${(liveOutLt * 100).toInt()}% -> Game ${(liveGameLt * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                SliderRow("Throttle Input 100% Point", throttleInMax, 0.50f..1.00f, "${(throttleInMax * 100).toInt()}%") {
+                    throttleInMax = it; pushSlidersToSettings()
+                }
+                SliderRow(
+                    "Throttle Out (Game Sees at Full)",
+                    throttleOutMax,
+                    0.50f..1.00f,
+                    String.format(Locale.US, "%d%% (%.2fx)", (throttleOutMax * 100).toInt(), 1f / throttleOutMax.coerceAtLeast(0.5f))
+                ) {
+                    throttleOutMax = it; pushSlidersToSettings()
+                }
+                SliderRow("Brake Input 100% Point", brakeInMax, 0.50f..1.00f, "${(brakeInMax * 100).toInt()}%") {
+                    brakeInMax = it; pushSlidersToSettings()
+                }
+                SliderRow(
+                    "Brake Out (Game Sees at Full)",
+                    brakeOutMax,
+                    0.50f..1.00f,
+                    String.format(Locale.US, "%d%% (%.2fx)", (brakeOutMax * 100).toInt(), 1f / brakeOutMax.coerceAtLeast(0.5f))
+                ) {
+                    brakeOutMax = it; pushSlidersToSettings()
+                }
             }
         }
     )
@@ -391,6 +425,24 @@ private fun SettingsAndProfilesDialog(
     var fuelBrake by remember(active.id, tick) { mutableStateOf(assist.fuelSaveBrakePeak) }
     var fuelThrottle by remember(active.id, tick) { mutableStateOf(assist.fuelSaveThrottlePeak) }
     var fuelRamp by remember(active.id, tick) { mutableStateOf(assist.fuelSaveThrottleRamp) }
+    var throttleInMax by remember(active.id, tick) { mutableStateOf(assist.throttleInputMax) }
+    var brakeInMax by remember(active.id, tick) { mutableStateOf(assist.brakeInputMax) }
+    var throttleOutMax by remember(active.id, tick) { mutableStateOf(assist.throttleOutputMax) }
+    var brakeOutMax by remember(active.id, tick) { mutableStateOf(assist.brakeOutputMax) }
+
+    var liveRawRt by remember { mutableStateOf(hub.liveRawRt) }
+    var liveOutRt by remember { mutableStateOf(hub.liveOutRt) }
+    var liveGameRt by remember { mutableStateOf(hub.liveGameRt) }
+    var liveRawLt by remember { mutableStateOf(hub.liveRawLt) }
+    var liveOutLt by remember { mutableStateOf(hub.liveOutLt) }
+    var liveGameLt by remember { mutableStateOf(hub.liveGameLt) }
+    LaunchedEffect(hub) {
+        while (true) {
+            liveRawRt = hub.liveRawRt; liveOutRt = hub.liveOutRt; liveGameRt = hub.liveGameRt
+            liveRawLt = hub.liveRawLt; liveOutLt = hub.liveOutLt; liveGameLt = hub.liveGameLt
+            delay(100)
+        }
+    }
 
     fun pushSlidersToSettings() {
         DriftSettings.updateActiveTuning { cur ->
@@ -406,7 +458,11 @@ private fun SettingsAndProfilesDialog(
                     tireSaveThrottleRamp = tireRamp,
                     fuelSaveBrakePeak = fuelBrake,
                     fuelSaveThrottlePeak = fuelThrottle,
-                    fuelSaveThrottleRamp = fuelRamp
+                    fuelSaveThrottleRamp = fuelRamp,
+                    throttleInputMax = throttleInMax,
+                    brakeInputMax = brakeInMax,
+                    throttleOutputMax = throttleOutMax,
+                    brakeOutputMax = brakeOutMax
                 )
             )
         }
