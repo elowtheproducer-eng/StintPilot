@@ -29,3 +29,4 @@ Read this file first before making any changes to the repository.
 - **No drift recorder:** This app is not for drifting; legacy DriftMode paths are scheduled for retirement in Section 6.
 - **Voice Bank independence:** Voice bank audio lives in a user-selected SAF folder independent of app version/package storage.
 - **Engineer proactively:** Do not just obey—if something can be engineered better, do it and explain what changed and why.
+- **HUD reads snapshots only:** UI code reads `StintHub.forecast` (immutable) and writes only `StintHub.mode`, `singlePlayerConfirmed` and the reset / reload request flags. All display text, thresholds and urgency live in `strategy/HudModel.kt` so they stay unit tested and shared with the voice callouts.

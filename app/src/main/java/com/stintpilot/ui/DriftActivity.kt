@@ -187,6 +187,7 @@ class DriftActivity : ComponentActivity() {
                         Thread { telemetryReceiver.selfTest(ips) }.start()
                     }
                 )
+                RaceHud(stintHub)
                 StintControls(stintHub, Modifier.align(androidx.compose.ui.Alignment.TopCenter))
                 }
             }

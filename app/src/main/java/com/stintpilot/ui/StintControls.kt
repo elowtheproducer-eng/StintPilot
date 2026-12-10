@@ -17,6 +17,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.stintpilot.settings.ProfilePrefs
 import com.stintpilot.strategy.GameProfiles
+import com.stintpilot.strategy.HudModel
 import com.stintpilot.strategy.StintHub
 import com.stintpilot.strategy.StrategyMode
 import com.stintpilot.voice.*
@@ -65,9 +66,9 @@ fun StintControls(hub: StintHub, modifier: Modifier = Modifier) {
         while (true) {
             val f = hub.forecast
             val now = mapOf(
-                "tire_falloff_window" to (f.tireCliffLapsLeft <= 1f),
-                "fuel_low" to (f.fuelLapsLeft <= 2f),
-                "box_this_lap" to (f.pitByLap > 0 && f.lap >= f.pitByLap)
+                "tire_falloff_window" to (f.tireCliffLapsLeft <= HudModel.TIRE_CRITICAL_LAPS),
+                "fuel_low" to (f.fuelLapsLeft <= HudModel.FUEL_CRITICAL_LAPS),
+                "box_this_lap" to HudModel.boxNow(f)
             )
             for ((id, on) in now) {
                 if (!on) active.remove(id)

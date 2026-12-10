@@ -51,10 +51,20 @@
 - [x] In-app `GameProfileDialog` in `ui/StintControls.kt` to edit/reset per-game profile overrides and inspect/clear learned multipliers
 - [x] Unit tests in `PedalEngineTest.kt` and `ModeAndProfileStoreTest.kt`
 
+### Section 5 - Race HUD (completed)
+- [x] `strategy/HudModel.kt` (pure Kotlin): forecast to display rows, urgency levels (`OK` / `WATCH` / `CRITICAL`), headline priority
+      (box > fuel low > tires at cliff > watch > pit window > ok), guard banner text, mode card list; thresholds are shared with the voice callouts
+- [x] `ui/RaceHud.kt`: forecast card (collapsible with the HUD chip), three large mode cards (Push / Tire Save / Fuel Save) at the bottom,
+      single-player confirm switch with a confirmation dialog, one minimal toggle (Pedal assist), haptic tick on mode change
+- [x] `StintControls` voice callouts now use the `HudModel` thresholds so voice and screen never disagree
+- [x] `DriftActivity` hosts `RaceHud` next to `StintControls`
+- [x] `HudModelTest` (10 tests)
+- [ ] NEEDS DEVICE CHECK: HUD placement against the legacy drift overlay (they share the screen until Section 6 removes the overlay)
+
 ## Remaining
-- [ ] **Section 5 - UI** (next): race HUD, large mid-race mode cards, minimal toggles, forecast card, single-player confirm
 - [ ] **Section 6 - Retire drift code and tune from logs**: remove hold-wheel/counter-steer paths and drift recorder, CI hardening
 
 ## Needs your input / real data
 - A log or hex dump from Forza Motorsport with tires worn, to confirm the wear scale (0 = new, 1 = worn assumed)
+- A screenshot of the HUD on your Redmi in landscape, so placement can be tuned (CI cannot check layout)
 - Which games you want first (Forza Motorsport and F1 are the ones with wear + fuel)

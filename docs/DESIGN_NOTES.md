@@ -23,3 +23,12 @@
 11. **Learned Mode Multipliers (Section 4).** `ModeMultiplierLearner` keeps the `StrategyMode` prior multipliers until
     at least 1 clean `PUSH` baseline lap and 2 clean mode laps are recorded for that game, then blends EWMA ratios
     clamped to `0.55..1.15` and persists them via `ProfilePrefs`.
+12. **One source of truth for HUD thresholds (Section 5).** The screen and the voice used to hard-code their own limits.
+    `HudModel` now owns them and `StintControls` reads them, so a red card and a spoken warning always coincide.
+13. **Confirming single-player takes two taps, un-confirming takes one.** Arming assists asks a confirmation question;
+    switching off is instant. If the game reports online the switch is disabled but can still be turned off.
+14. **Only one toggle on the HUD.** Pedal assist. Everything else stays in the Profiles / settings dialogs so mid-race
+    the only things in reach are the three mode cards, the confirm switch and that one toggle.
+15. **Haptic tick on mode change** so a mode switch is felt without looking at the card.
+16. **Known limitation:** the pedal toggle edits `DriftSettings.tuning` directly; if the legacy settings drawer is open
+    at the same moment it can overwrite the change. Goes away when the drawer is retired in Section 6.

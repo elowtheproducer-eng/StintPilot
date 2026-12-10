@@ -57,3 +57,15 @@ and `AssistTuning.pedalAssistEnabled`:
 | Forza Motorsport | 0..1 | 0.65 | 0.90 | 0.04 | yes |
 | Forza Horizon | none | - | - | - | off |
 | F1 | percent | 0.70 | 0.85 | 0.07 | yes (parsing deferred) |
+
+## Race HUD model (Section 5)
+`strategy/HudModel.kt` turns one `StintForecast` into a `HudReadout`. Thresholds (also used by the voice callouts):
+
+| Signal | WATCH (amber) | CRITICAL (red) |
+|--------|---------------|----------------|
+| Fuel laps left | <= 4.0 | <= 2.0 (`fuel_low`) |
+| Laps to tire cliff | <= 3.0 | <= 1.0 (`tire_falloff_window`) |
+| Pit-by lap | 1 lap away | reached (`box_this_lap`) |
+
+Headline priority: box this lap, fuel low, tires at the cliff, watch fuel, watch tires, pit window next lap, stint ok.
+Unknown or unsupported values show a dash and stay neutral grey, never red.

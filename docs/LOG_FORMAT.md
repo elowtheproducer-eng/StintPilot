@@ -15,3 +15,7 @@ Folder: `Downloads/StintPilot/`. Two files per session, same timestamp:
 
 `packets_dropped` should be 0. A non-zero value means the writer fell behind and rows are missing.
 Online/offline: logged as `game_net=` inside `session_guard` (Forza: always "not reported").
+
+Section 5 adds no new log lines. HUD actions show up through existing events: mode card taps appear as `mode=<NAME>`,
+the single-player switch as a changed `session_guard ...` line, and the Pedal assist toggle as a `settings {json}` line
+(`pedalAssistEnabled`).

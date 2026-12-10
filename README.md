@@ -8,7 +8,7 @@ with assists off.
 LLM rules: see **INSTRUCTIONS.md**. Status and plan: see **PROGRESS.md**. Engine details: **docs/STRATEGY_ENGINE.md**. Design decisions and
 what changed versus the original request: **docs/DESIGN_NOTES.md**.
 
-## What exists today (Sections 1-4)
+## What exists today (Sections 1-5)
 - Renamed from DriftMode (package `com.stintpilot`, app name StintPilot, logs to `Downloads/StintPilot/`).
 - Telemetry parser reads fuel, lap number, distance, lap times, tire wear (Forza Motorsport 2023), tire slip
   ratio, wheel speeds, combined slip, RPM, tire temps, power/torque, position and track.
@@ -22,7 +22,10 @@ what changed versus the original request: **docs/DESIGN_NOTES.md**.
   rear-slip traction control, spin detection (`beta`, `betaDot`, `angVelY`), and understeer detection, gated by `SessionGuard`.
 - **Modes & Profiles (Section 4):** Tire Save and Fuel Save brake-peak and throttle-ramp shaping, per-game profile
   override dialog (`Profiles` in `StintControls`), and learned mode multipliers.
-- Legacy DriftMode steering features remain until Section 6 retirement; full race HUD arrives in Section 5.
+- **Race HUD (Section 5):** `RaceHud` shows a forecast card (headline, fuel, tires, pit-by lap, confidence), three large
+  mode cards you can hit mid-race, the single-player confirm switch (with a confirmation dialog) and a Pedal assist toggle.
+  Display logic lives in the unit-tested `HudModel`.
+- Legacy DriftMode steering features and overlay remain until Section 6 retirement.
 
 ## Building & Contributing
 - GitHub Actions (`.github/workflows/build.yml`): native host tests, JVM unit tests, debug APK (`stintpilot-debug-apk`).
