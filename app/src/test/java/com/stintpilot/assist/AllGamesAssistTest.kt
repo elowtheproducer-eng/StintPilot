@@ -199,4 +199,59 @@ class AllGamesAssistTest {
         val calOut = (0.88f / restored.throttleOutputMax).coerceIn(0f, 1f)
         assertEquals(1.0f, calOut, 1e-4f)
     }
+
+    @Test
+    fun carCategoryOverridesAndPersistsPerProfile() {
+        assertEquals(CarCategory.FORMULA, CarCategory.resolve(CarCategory.AUTO, GameKind.F1))
+        assertEquals(CarCategory.GT, CarCategory.resolve(CarCategory.AUTO, GameKind.FORZA_MOTORSPORT))
+        assertEquals(CarCategory.ROAD, CarCategory.resolve(CarCategory.AUTO, GameKind.FORZA_HORIZON))
+        assertEquals(CarCategory.RALLY, CarCategory.resolve(CarCategory.AUTO, GameKind.DIRT))
+        assertEquals(CarCategory.FORMULA, CarCategory.resolve(CarCategory.FORMULA, GameKind.FORZA_MOTORSPORT))
+
+        val a = AssistTuning(carCategory = CarCategory.PROTOTYPE)
+        val restored = AssistTuning.fromJson(a.toJson())
+        assertEquals(CarCategory.PROTOTYPE, restored.carCategory)
+
+        DriftSettings.selectPreset("forza_motorsport")
+        DriftSettings.updateActiveTuning { it.copy(assist = it.assist.copy(carCategory = CarCategory.FORMULA)) }
+        assertEquals(CarCategory.FORMULA, DriftSettings.activePreset().tuning.assist.carCategory)
+
+        DriftSettings.selectPreset("forza_horizon")
+        assertEquals(CarCategory.AUTO, DriftSettings.activePreset().tuning.assist.carCategory)
+
+        DriftSettings.selectPreset("forza_motorsport")
+        assertEquals(CarCategory.FORMULA, DriftSettings.activePreset().tuning.assist.carCategory)
+    }
+
+    @Test
+    fun categoryLogicDifferentiatesRallyVsRoadAndFormulaAero() {
+        val rallyEng = PedalEngine()
+        val roadEng = PedalEngine()
+        val t = ForzaTelemetry().apply {
+            raceOn = 1; game = GameKind.FORZA_HORIZON; speed = 25f; vz = 25f; ratioRL = 0.20f; seq = 1L
+        }
+        for (i in 1..15) {
+            t.seq = i.toLong()
+            rallyEng.tick(0f, 1.0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, category = CarCategory.RALLY)
+            roadEng.tick(0f, 1.0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, category = CarCategory.ROAD)
+        }
+        assertEquals(1.0f, rallyEng.throttleOut, 1e-4f)
+        assertTrue(roadEng.throttleTrimmed && roadEng.throttleOut < 0.95f)
+
+        val f1Low = PedalEngine()
+        val f1High = PedalEngine()
+        val tLow = ForzaTelemetry().apply {
+            raceOn = 1; game = GameKind.F1; speed = 18f; vz = 18f; ratioRL = 0.19f; seq = 1L
+        }
+        val tHigh = ForzaTelemetry().apply {
+            raceOn = 1; game = GameKind.F1; speed = 75f; vz = 75f; ratioRL = 0.19f; seq = 1L
+        }
+        for (i in 1..15) {
+            tLow.seq = i.toLong(); tHigh.seq = i.toLong()
+            f1Low.tick(0f, 1.0f, 0f, 0.008f, tLow, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+            f1High.tick(0f, 1.0f, 0f, 0.008f, tHigh, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+        }
+        assertTrue(f1Low.throttleTrimmed && f1Low.throttleOut < 1.0f)
+        assertEquals(1.0f, f1High.throttleOut, 1e-4f)
+    }
 }

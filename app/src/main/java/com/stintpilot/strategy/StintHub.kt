@@ -22,6 +22,7 @@ class StintHub {
     @Volatile var profileReloadRequested: Boolean = false
     @Volatile var activeGameKind: Int = com.stintpilot.telemetry.GameKind.UNKNOWN
     @Volatile var activePresetName: String = ""
+    @Volatile var activeCarCategory: com.stintpilot.assist.CarCategory = com.stintpilot.assist.CarCategory.GT
     @Volatile var liveRawRt: Float = 0f
     @Volatile var liveRawLt: Float = 0f
     @Volatile var liveOutRt: Float = 0f

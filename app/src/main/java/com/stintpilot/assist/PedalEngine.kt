@@ -48,6 +48,7 @@ class PedalEngine {
     @JvmField var spinDetected: Boolean = false
     @JvmField var understeerDetected: Boolean = false
     @JvmField var trailBraking: Boolean = false
+    @JvmField var activeCategory: CarCategory = CarCategory.GT
 
     private var brakeCap = 1f
     private var throttleCap = 1f
@@ -101,7 +102,8 @@ class PedalEngine {
         strength: Float = 1f,
         shaping: PedalShaping = PedalShaping.PUSH,
         brakeScale: Float = 1f,
-        throttleScale: Float = 1f
+        throttleScale: Float = 1f,
+        category: CarCategory = CarCategory.AUTO
     ) {
         val inBrake = rawBrake.coerceIn(0f, 1f)
         val inThrottle = rawThrottle.coerceIn(0f, 1f)
@@ -123,9 +125,17 @@ class PedalEngine {
             return
         }
 
+        val effCat = CarCategory.resolve(category, t.game)
+        activeCategory = effCat
         val speed = t.speed
         val steerNorm = if (abs(rawSteer) > 0.05f) rawSteer else (t.steer / 127f)
         val absSteer = abs(steerNorm).coerceIn(0f, 1f)
+
+        // Speed-dependent downforce factor for aero categories (Formula / Prototype).
+        // High speed = downforce adds grip; low speed = mechanical grip dominates.
+        val aeroFactor = if (effCat == CarCategory.FORMULA || effCat == CarCategory.PROTOTYPE) {
+            ((speed - 25f) / 45f).coerceIn(0f, 1f)
+        } else 0f
 
         // ---- 1. Body slip angle & spin detection ----
         if (speed > 5f && t.vz > 1f) {
@@ -142,10 +152,21 @@ class PedalEngine {
                 hasPrevBeta = true
                 lastPktSeq = t.seq
             }
-            val isF1 = t.game == GameKind.F1
-            val spinBetaMin = if (isF1) 0.24f else 0.18f
-            val spinYawMin = if (isF1) 0.55f else 0.45f
-            val spinningOut = abs(beta) > spinBetaMin && (beta * betaDot > 0f) && abs(t.angVelY) > spinYawMin
+            val spinBetaMin = when (effCat) {
+                CarCategory.FORMULA -> 0.22f
+                CarCategory.PROTOTYPE -> 0.20f
+                CarCategory.RALLY -> 0.34f
+                CarCategory.ROAD -> 0.16f
+                else -> 0.18f
+            }
+            val spinYawMin = when (effCat) {
+                CarCategory.FORMULA -> 0.52f
+                CarCategory.PROTOTYPE -> 0.50f
+                CarCategory.RALLY -> 0.72f
+                else -> 0.45f
+            }
+            val yawActive = if (t.angVelY != 0f) abs(t.angVelY) > spinYawMin else abs(betaDot) > 0.35f
+            val spinningOut = abs(beta) > spinBetaMin && (beta * betaDot > 0f) && yawActive
             spinDetected = spinningOut
         } else {
             hasPrevBeta = false
@@ -156,23 +177,39 @@ class PedalEngine {
         // ---- 2. Trail-braking & understeer detection ----
         val frontSlipAng = max(abs(t.slipFL), abs(t.slipFR))
         val rearSlipAng = max(abs(t.slipRL), abs(t.slipRR))
-        val frontCombined = max(t.combinedFL, t.combinedFR)
-        val rearCombined = max(t.combinedRL, t.combinedRR)
+        val latDemand = (abs(t.accX) / 14f).coerceIn(0f, 1.2f)
+        val frontCombinedRaw = max(t.combinedFL, t.combinedFR)
+        val rearCombinedRaw = max(t.combinedRL, t.combinedRR)
+        val frontCombined = if (frontCombinedRaw > 0f) frontCombinedRaw else {
+            val fLong = max(abs(t.ratioFL), abs(t.ratioFR))
+            val fLat = max(frontSlipAng * 3.5f, latDemand)
+            kotlin.math.hypot(fLong, fLat)
+        }
+        val rearCombined = if (rearCombinedRaw > 0f) rearCombinedRaw else {
+            val rLong = max(abs(t.ratioRL), abs(t.ratioRR))
+            val rLat = max(rearSlipAng * 3.5f, latDemand)
+            kotlin.math.hypot(rLong, rLat)
+        }
 
         val isTrailBraking = inBrake > 0.05f && (absSteer > 0.15f || abs(t.accX) > 3.5f || frontSlipAng > 0.18f)
         trailBraking = isTrailBraking
 
+        val understeerSlipDiff = if (effCat == CarCategory.TOURING || effCat == CarCategory.ROAD) 0.08f else 0.10f
         val isUndersteer = speed > 8f && absSteer > 0.18f &&
-            frontCombined > 1.05f && (frontSlipAng > rearSlipAng + 0.10f)
+            (frontCombined > 1.05f || frontSlipAng > 0.16f) && (frontSlipAng > rearSlipAng + understeerSlipDiff)
         understeerDetected = isUndersteer
 
-        // ---- 3. Brake-lock prevention ----
+        // ---- 3. Brake-lock prevention & trail-brake friction-circle release ----
         var targetBrakeCap = 1f
         if (inBrake > 0.05f && speed > 5f) {
-            val lockThresh = if (t.game == GameKind.F1) {
-                if (isTrailBraking) -0.16f else -0.22f
-            } else {
-                if (isTrailBraking) -0.11f else -0.16f
+            val lockThresh = when (effCat) {
+                CarCategory.FORMULA -> if (isTrailBraking) -0.15f else (-0.20f - 0.03f * aeroFactor)
+                CarCategory.PROTOTYPE -> if (isTrailBraking) -0.13f else (-0.18f - 0.02f * aeroFactor)
+                CarCategory.GT -> if (isTrailBraking) -0.10f else -0.14f
+                CarCategory.TOURING -> if (isTrailBraking) -0.10f else -0.15f
+                CarCategory.ROAD -> if (isTrailBraking) -0.08f else -0.12f
+                CarCategory.RALLY -> if (isTrailBraking) -0.18f else -0.24f
+                CarCategory.AUTO -> if (isTrailBraking) -0.11f else -0.16f
             }
             val minRatio = min(min(t.ratioFL, t.ratioFR), min(t.ratioRL, t.ratioRR))
             val minWheelSpd = min(
@@ -184,47 +221,102 @@ class PedalEngine {
                 (t.wheelSpeedFL != 0f || t.wheelSpeedFR != 0f || t.wheelSpeedRL != 0f || t.wheelSpeedRR != 0f)
 
             if (fullLock) {
-                targetBrakeCap = min(targetBrakeCap, 0.55f)
+                targetBrakeCap = min(targetBrakeCap, if (effCat == CarCategory.RALLY) 0.65f else 0.55f)
             } else if (minRatio < lockThresh) {
                 val excess = (lockThresh - minRatio).coerceIn(0f, 0.6f)
-                targetBrakeCap = min(targetBrakeCap, (1f - excess * 1.4f).coerceIn(0.45f, 0.96f))
+                val gain = if (effCat == CarCategory.RALLY) 1.0f else 1.4f
+                targetBrakeCap = min(targetBrakeCap, (1f - excess * gain).coerceIn(0.45f, 0.96f))
             }
 
-            if (isTrailBraking && frontCombined > 1.08f) {
-                val scrub = (frontCombined - 1.08f).coerceIn(0f, 0.5f)
-                targetBrakeCap = min(targetBrakeCap, (1f - scrub * 0.5f).coerceIn(0.65f, 0.95f))
+            // Friction-circle trail-brake taper: as steering rises and front load nears peak, ease brake
+            if (isTrailBraking && effCat != CarCategory.RALLY) {
+                if (frontCombined > 1.04f) {
+                    val scrub = (frontCombined - 1.04f).coerceIn(0f, 0.5f)
+                    targetBrakeCap = min(targetBrakeCap, (1f - scrub * 0.55f).coerceIn(0.62f, 0.95f))
+                } else if (absSteer > 0.35f && frontCombined > 0.88f) {
+                    val steerLoad = ((absSteer - 0.35f) * 0.35f).coerceIn(0f, 0.22f)
+                    targetBrakeCap = min(targetBrakeCap, (1f - steerLoad).coerceIn(0.75f, 0.96f))
+                }
+            }
+            if (spinDetected) {
+                // Heavy trail-braking during active oversteer unloads the rear further
+                targetBrakeCap = min(targetBrakeCap, 0.72f)
             }
             if (isUndersteer) {
                 targetBrakeCap = min(targetBrakeCap, 0.85f)
             }
         }
-        // Fast attack when locking, smooth release when grip returns
-        val brakeRate = if (targetBrakeCap < brakeCap) 28f else 8f
+        val brakeAttack = when (effCat) {
+            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 32f
+            CarCategory.ROAD -> 22f
+            else -> 28f
+        }
+        val brakeRelease = when (effCat) {
+            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 10f
+            CarCategory.ROAD -> 6f
+            CarCategory.RALLY -> 10f
+            else -> 8f
+        }
+        val brakeRate = if (targetBrakeCap < brakeCap) brakeAttack else brakeRelease
         brakeCap += (targetBrakeCap - brakeCap) * min(1f, brakeRate * dt)
 
-        // ---- 4. Throttle traction control, spin management & understeer trim ----
+        // ---- 4. Throttle traction control, spin management & friction-circle unwind ----
         var targetThrottleCap = 1f
         if (inThrottle > 0.05f && speed > 3f) {
-            val rearSlip = max(t.ratioRL, t.ratioRR)
-            val tcThresh = if (t.game == GameKind.F1) 0.22f else 0.12f
-            if (rearSlip > tcThresh) {
-                val excess = (rearSlip - tcThresh).coerceIn(0f, 0.6f)
-                targetThrottleCap = min(targetThrottleCap, (1f - excess * 1.3f).coerceIn(0.35f, 0.96f))
+            val drivenSlip = if (effCat == CarCategory.TOURING) {
+                max(max(t.ratioFL, t.ratioFR), max(t.ratioRL, t.ratioRR))
+            } else {
+                max(t.ratioRL, t.ratioRR)
             }
-            if (rearCombined > 1.05f) {
+            val tcThresh = when (effCat) {
+                CarCategory.FORMULA -> 0.16f + 0.06f * aeroFactor
+                CarCategory.PROTOTYPE -> 0.15f + 0.05f * aeroFactor
+                CarCategory.GT -> 0.13f
+                CarCategory.TOURING -> 0.12f
+                CarCategory.ROAD -> 0.10f
+                CarCategory.RALLY -> 0.28f
+                CarCategory.AUTO -> 0.12f
+            }
+            if (drivenSlip > tcThresh) {
+                val excess = (drivenSlip - tcThresh).coerceIn(0f, 0.6f)
+                val gain = if (effCat == CarCategory.RALLY) 0.9f else 1.3f
+                targetThrottleCap = min(targetThrottleCap, (1f - excess * gain).coerceIn(0.35f, 0.96f))
+            }
+            if (rearCombined > 1.05f && effCat != CarCategory.RALLY) {
                 val excess = (rearCombined - 1.05f).coerceIn(0f, 0.6f)
                 targetThrottleCap = min(targetThrottleCap, (1f - excess * 0.7f).coerceIn(0.45f, 0.96f))
             }
+            // Friction-circle steering-unwind throttle cap: more steering = less spare grip for power
+            if (effCat != CarCategory.RALLY && speed > 6f && absSteer > 0.38f &&
+                (frontCombined > 0.92f || rearCombined > 0.92f || frontSlipAng > 0.14f)
+            ) {
+                val steerDemand = ((absSteer - 0.38f) * 0.45f).coerceIn(0f, 0.28f)
+                targetThrottleCap = min(targetThrottleCap, (1f - steerDemand).coerceIn(0.72f, 0.95f))
+            }
             if (spinDetected) {
                 val severity = ((abs(prevBeta) - 0.18f) * 1.8f + abs(betaDot) * 0.35f).coerceIn(0.2f, 0.85f)
-                targetThrottleCap = min(targetThrottleCap, (1f - severity).coerceIn(0.15f, 0.60f))
+                val floor = if (effCat == CarCategory.RALLY) 0.35f else 0.15f
+                targetThrottleCap = min(targetThrottleCap, (1f - severity).coerceIn(floor, 0.60f))
             }
             if (isUndersteer) {
-                val scrub = (frontCombined - 1.05f).coerceIn(0.05f, 0.45f)
-                targetThrottleCap = min(targetThrottleCap, (1f - scrub * 0.45f).coerceIn(0.75f, 0.92f))
+                val scrub = (frontCombined - 1.00f).coerceIn(0.05f, 0.45f)
+                val uGain = if (effCat == CarCategory.TOURING) 0.65f else 0.45f
+                val uFloor = if (effCat == CarCategory.TOURING) 0.68f else 0.75f
+                targetThrottleCap = min(targetThrottleCap, (1f - scrub * uGain).coerceIn(uFloor, 0.92f))
             }
         }
-        val throttleRate = if (targetThrottleCap < throttleCap) 24f else 7f
+        val throttleAttack = when (effCat) {
+            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 28f
+            CarCategory.ROAD -> 18f
+            else -> 24f
+        }
+        val throttleRelease = when (effCat) {
+            CarCategory.FORMULA, CarCategory.PROTOTYPE -> 9f
+            CarCategory.ROAD -> 5.5f
+            CarCategory.RALLY -> 9f
+            else -> 7f
+        }
+        val throttleRate = if (targetThrottleCap < throttleCap) throttleAttack else throttleRelease
         throttleCap += (targetThrottleCap - throttleCap) * min(1f, throttleRate * dt)
 
         // ---- 5. Blend with strength & apply Section 4 mode shaping ----

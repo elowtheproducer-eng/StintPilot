@@ -169,7 +169,12 @@ class DriftInputLoop(
                 strength = assistCfg.pedalStrength,
                 shaping = modeShaping,
                 brakeScale = assistCfg.brakeAssistScale,
-                throttleScale = assistCfg.throttleAssistScale
+                throttleScale = assistCfg.throttleAssistScale,
+                category = assistCfg.carCategory
+            )
+            stintHub.activeCarCategory = com.stintpilot.assist.CarCategory.resolve(
+                assistCfg.carCategory,
+                latestTelemetry?.game ?: stintHub.activeGameKind
             )
             val outBrake = (pedalEngine.brakeOut / assistCfg.brakeOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             val outThrottle = (pedalEngine.throttleOut / assistCfg.throttleOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)

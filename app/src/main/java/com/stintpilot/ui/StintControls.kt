@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.stintpilot.assist.CarCategory
 import com.stintpilot.audio.VoicePlayer
 import com.stintpilot.settings.DriftSettings
 import com.stintpilot.settings.ProfilePrefs
@@ -395,6 +396,7 @@ private fun SettingsAndProfilesDialog(
     var brakeInMax by remember(active.id, tick) { mutableStateOf(assist.brakeInputMax) }
     var throttleOutMax by remember(active.id, tick) { mutableStateOf(assist.throttleOutputMax) }
     var brakeOutMax by remember(active.id, tick) { mutableStateOf(assist.brakeOutputMax) }
+    var carCategory by remember(active.id, tick) { mutableStateOf(assist.carCategory) }
 
     var liveRawRt by remember { mutableStateOf(hub.liveRawRt) }
     var liveOutRt by remember { mutableStateOf(hub.liveOutRt) }
@@ -428,7 +430,8 @@ private fun SettingsAndProfilesDialog(
                     throttleInputMax = throttleInMax,
                     brakeInputMax = brakeInMax,
                     throttleOutputMax = throttleOutMax,
-                    brakeOutputMax = brakeOutMax
+                    brakeOutputMax = brakeOutMax,
+                    carCategory = carCategory
                 )
             )
         }
@@ -474,7 +477,9 @@ private fun SettingsAndProfilesDialog(
                 Text("Game Profiles", style = MaterialTheme.typography.titleSmall)
                 val detected = if (hub.activeGameKind == GameKind.UNKNOWN) "Waiting for UDP..."
                     else DriftSettings.gameKindLabel(hub.activeGameKind)
-                Text("Detected game: $detected  |  Active: ${active.name}", style = MaterialTheme.typography.bodySmall)
+                val resolvedCat = CarCategory.resolve(carCategory, hub.activeGameKind)
+                Text("Detected: $detected  |  Active: ${active.name}", style = MaterialTheme.typography.bodySmall)
+                Text("Car Logic: ${resolvedCat.label}", style = MaterialTheme.typography.bodySmall)
 
                 Row(
                     Modifier.fillMaxWidth(),
@@ -528,6 +533,23 @@ private fun SettingsAndProfilesDialog(
                                 selected = boundKind == kind,
                                 onClick = { boundKind = kind },
                                 label = { Text(label, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+
+                Text("Car Category Logic (remembers per profile):", style = MaterialTheme.typography.labelMedium)
+                CarCategory.values().toList().chunked(2).forEach { rowCats ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        rowCats.forEach { cat ->
+                            FilterChip(
+                                selected = carCategory == cat,
+                                onClick = {
+                                    carCategory = cat
+                                    pushSlidersToSettings()
+                                    statusMsg = "Car logic: ${cat.label}"
+                                },
+                                label = { Text(cat.label, maxLines = 1) }
                             )
                         }
                     }

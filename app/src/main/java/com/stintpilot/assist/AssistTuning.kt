@@ -1,6 +1,28 @@
 package com.stintpilot.assist
 
+import com.stintpilot.telemetry.GameKind
 import org.json.JSONObject
+
+enum class CarCategory(val label: String) {
+    AUTO("Auto (From Game)"),
+    FORMULA("Formula (F1/F2/F3/F4)"),
+    PROTOTYPE("Prototype / Hypercar"),
+    GT("GT (GT3/GT4/GTE)"),
+    TOURING("Touring / FWD"),
+    ROAD("Road / Track-Day"),
+    RALLY("Rally / Off-Road");
+
+    companion object {
+        fun resolve(configured: CarCategory, gameKind: Int): CarCategory =
+            if (configured != AUTO) configured else when (gameKind) {
+                GameKind.F1 -> FORMULA
+                GameKind.DIRT -> RALLY
+                GameKind.FORZA_HORIZON -> ROAD
+                GameKind.FORZA_MOTORSPORT -> GT
+                else -> GT
+            }
+    }
+}
 
 enum class AssistMode(val label: String) {
     HOLD_WHEEL("Hold Wheel"),
@@ -74,7 +96,9 @@ data class AssistTuning(
     val throttleInputMax: Float = 1.00f,
     val brakeInputMax: Float = 1.00f,
     val throttleOutputMax: Float = 1.00f,
-    val brakeOutputMax: Float = 1.00f
+    val brakeOutputMax: Float = 1.00f,
+    // ---- Per-Category Car Logic Override ----
+    val carCategory: CarCategory = CarCategory.AUTO
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("mode", mode.name)
@@ -128,6 +152,7 @@ data class AssistTuning(
         put("brakeInputMax", brakeInputMax.toDouble())
         put("throttleOutputMax", throttleOutputMax.toDouble())
         put("brakeOutputMax", brakeOutputMax.toDouble())
+        put("carCategory", carCategory.name)
     }
 
     companion object {
@@ -223,7 +248,10 @@ data class AssistTuning(
                 throttleInputMax = f(obj, "throttleInputMax", 1.00f, 0.50f, 1.00f),
                 brakeInputMax = f(obj, "brakeInputMax", 1.00f, 0.50f, 1.00f),
                 throttleOutputMax = f(obj, "throttleOutputMax", 1.00f, 0.50f, 1.00f),
-                brakeOutputMax = f(obj, "brakeOutputMax", 1.00f, 0.50f, 1.00f)
+                brakeOutputMax = f(obj, "brakeOutputMax", 1.00f, 0.50f, 1.00f),
+                carCategory = runCatching {
+                    CarCategory.valueOf(obj.optString("carCategory", CarCategory.AUTO.name))
+                }.getOrDefault(CarCategory.AUTO)
             )
         }
     }
