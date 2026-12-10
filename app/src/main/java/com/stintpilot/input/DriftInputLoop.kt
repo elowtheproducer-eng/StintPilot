@@ -137,11 +137,11 @@ class DriftInputLoop(
             val spAllowed = SessionGuard.assistsAllowed(stintHub.singlePlayerConfirmed, stintHub.gameNetFlag)
             val pedalTelemetryFresh = latestTelemetry != null && latestTelemetry.raceOn != 0 &&
                 latestTelemetry.rxNs != 0L && (nowNs - latestTelemetry.rxNs) < 250_000_000L
-            val modeShaping = when (activeMode) {
-                StrategyMode.PUSH -> PedalShaping.PUSH
-                StrategyMode.TIRE_SAVE -> PedalShaping.TIRE_SAVE
-                StrategyMode.FUEL_SAVE -> PedalShaping.FUEL_SAVE
-            }
+            val modeShaping = PedalShaping(
+                brakePeakMult = activeMode.brakePeakMult,
+                throttleRampPerSec = activeMode.throttleRampPerSec,
+                throttlePeakMult = activeMode.throttlePeakMult
+            )
             pedalEngine.tick(
                 rawBrake = physicalPad.lt,
                 rawThrottle = physicalPad.rt,

@@ -1,0 +1,137 @@
+package com.stintpilot.assist
+
+import com.stintpilot.strategy.GameProfiles
+import com.stintpilot.strategy.StrategyMode
+import com.stintpilot.telemetry.ForzaPacket
+import com.stintpilot.telemetry.ForzaTelemetry
+import com.stintpilot.telemetry.GameKind
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AllGamesAssistTest {
+    private fun f1Motion2023(vx: Float = 0f, vz: Float = 40f): ByteArray {
+        val b = ByteBuffer.allocate(1349).order(ByteOrder.LITTLE_ENDIAN)
+        b.putShort(0, 2023.toShort())
+        b.put(6, 0.toByte()) // packetId = Motion
+        b.putFloat(15, 10.5f)
+        b.put(27, 0.toByte()) // playerIdx = 0
+        val base = 29
+        b.putFloat(base + 12, vx)
+        b.putFloat(base + 16, 0f)
+        b.putFloat(base + 20, vz)
+        b.putShort(base + 28, 32767.toShort()) // forward z = 1
+        b.putShort(base + 30, 32767.toShort()) // right x = 1
+        return b.array()
+    }
+
+    private fun f1CarTelemetry2023(kmh: Int = 144, brake: Float = 1f): ByteArray {
+        val b = ByteBuffer.allocate(1352).order(ByteOrder.LITTLE_ENDIAN)
+        b.putShort(0, 2023.toShort())
+        b.put(6, 6.toByte()) // packetId = CarTelemetry
+        b.putFloat(15, 10.6f)
+        b.put(27, 0.toByte())
+        val base = 29
+        b.putShort(base, kmh.toShort())
+        b.putFloat(base + 10, brake)
+        return b.array()
+    }
+
+    private fun f1MotionEx2023(wheelSpeeds: Float, ratioFL: Float): ByteArray {
+        val b = ByteBuffer.allocate(217).order(ByteOrder.LITTLE_ENDIAN)
+        b.putShort(0, 2023.toShort())
+        b.put(6, 13.toByte()) // packetId = MotionEx
+        b.putFloat(15, 10.7f)
+        b.put(27, 0.toByte())
+        val trailer = 29
+        b.putFloat(trailer + 16, wheelSpeeds)
+        b.putFloat(trailer + 20, wheelSpeeds)
+        b.putFloat(trailer + 24, wheelSpeeds)
+        b.putFloat(trailer + 28, wheelSpeeds)
+        b.putFloat(trailer + 32, -0.05f)
+        b.putFloat(trailer + 36, -0.05f)
+        b.putFloat(trailer + 40, ratioFL)
+        b.putFloat(trailer + 44, -0.05f)
+        return b.array()
+    }
+
+    private fun dirtPacket(speed: Float = 35f, flWheelSpeed: Float = 20f): ByteArray {
+        val b = ByteBuffer.allocate(264).order(ByteOrder.LITTLE_ENDIAN)
+        b.putFloat(0, 12.5f)  // totalTime > 0
+        b.putFloat(28, speed)
+        b.putFloat(40, speed) // world vz
+        b.putFloat(44, 1f)    // xr
+        b.putFloat(64, 1f)    // zd
+        b.putFloat(100, speed)
+        b.putFloat(104, speed)
+        b.putFloat(108, flWheelSpeed)
+        b.putFloat(112, speed)
+        b.putFloat(124, 1.0f) // brake
+        return b.array()
+    }
+
+    @Test
+    fun f1SubPacketsMergeAndPreventBrakeLockOnPush() {
+        val t = ForzaTelemetry()
+        val m = f1Motion2023(vx = 0f, vz = 40f)
+        val c = f1CarTelemetry2023(kmh = 144, brake = 1f)
+        val ex = f1MotionEx2023(wheelSpeeds = 38f, ratioFL = -0.35f)
+
+        assertEquals(ForzaPacket.OK, ForzaPacket.parse(m, m.size, t))
+        assertEquals(ForzaPacket.OK, ForzaPacket.parse(c, c.size, t))
+        assertEquals(ForzaPacket.OK, ForzaPacket.parse(ex, ex.size, t))
+        assertEquals(GameKind.F1, t.game)
+        assertEquals(40f, t.speed, 0.5f)
+        assertEquals(-0.35f, t.ratioFL, 1e-4f)
+
+        val eng = PedalEngine()
+        val push = PedalShaping(StrategyMode.PUSH.brakePeakMult, StrategyMode.PUSH.throttleRampPerSec, StrategyMode.PUSH.throttlePeakMult)
+        for (i in 1..20) {
+            t.seq = i.toLong()
+            eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, shaping = push)
+        }
+        assertTrue(eng.brakeTrimmed)
+        assertTrue(eng.brakeOut < 0.85f)
+    }
+
+    @Test
+    fun dirtPacketComputesSlipRatioAndPreventsBrakeLockOnPush() {
+        val t = ForzaTelemetry()
+        val d = dirtPacket(speed = 35f, flWheelSpeed = 15f)
+        assertEquals(ForzaPacket.OK, ForzaPacket.parse(d, d.size, t))
+        assertEquals(GameKind.DIRT, t.game)
+        assertTrue("Expected negative slip ratio on locking wheel, got ${t.ratioFL}", t.ratioFL < -0.4f)
+        assertEquals("dirt", GameProfiles.forKind(t.game).id)
+
+        val eng = PedalEngine()
+        val push = PedalShaping(StrategyMode.PUSH.brakePeakMult, StrategyMode.PUSH.throttleRampPerSec, StrategyMode.PUSH.throttlePeakMult)
+        for (i in 1..20) {
+            t.seq = i.toLong()
+            eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, shaping = push)
+        }
+        assertTrue(eng.brakeTrimmed)
+        assertTrue(eng.brakeOut < 0.85f)
+    }
+
+    @Test
+    fun allModesShapePedalsAcrossAllGames() {
+        val games = listOf(GameKind.FORZA_MOTORSPORT, GameKind.FORZA_HORIZON, GameKind.F1, GameKind.DIRT)
+        for (g in games) {
+            for (mode in StrategyMode.values()) {
+                val eng = PedalEngine()
+                val t = ForzaTelemetry().apply {
+                    raceOn = 1; game = g; speed = 30f; vz = 30f; ratioFL = -0.35f; seq = 1L
+                    wheelSpeedFL = 20f; wheelSpeedFR = 30f; wheelSpeedRL = 30f; wheelSpeedRR = 30f
+                }
+                val shaping = PedalShaping(mode.brakePeakMult, mode.throttleRampPerSec, mode.throttlePeakMult)
+                for (i in 1..20) {
+                    t.seq = i.toLong()
+                    eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, shaping = shaping)
+                }
+                assertTrue("Mode ${mode.name} in game $g should prevent brake lock", eng.brakeTrimmed && eng.brakeOut < 0.85f)
+            }
+        }
+    }
+}

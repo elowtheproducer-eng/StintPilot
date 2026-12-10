@@ -54,7 +54,6 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
     var confirmed by remember { mutableStateOf(hub.singlePlayerConfirmed) }
     var collapsed by remember { mutableStateOf(false) }
     var pedalOn by remember { mutableStateOf(DriftSettings.tuning.assist.pedalAssistEnabled) }
-    var confirmDialog by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
     // Poll the snapshots at 10 Hz (the hub publishes at 10 Hz); state only changes when a value changes.
@@ -86,14 +85,17 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             GuardCard(banner, confirmed) { wantOn ->
-                if (!wantOn) { hub.singlePlayerConfirmed = false; confirmed = false }
-                else confirmDialog = true
+                val allow = wantOn && banner.canConfirm
+                hub.singlePlayerConfirmed = allow
+                confirmed = allow
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
             PedalToggle(pedalOn) { on ->
                 pedalOn = on
                 val t = DriftSettings.tuning
                 DriftSettings.tuning = t.copy(assist = t.assist.copy(pedalAssistEnabled = on))
                 DriftSettings.save()
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
         }
 
@@ -118,22 +120,6 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
         }
     }
 
-    if (confirmDialog) AlertDialog(
-        onDismissRequest = { confirmDialog = false },
-        title = { Text("Single-player session?") },
-        text = {
-            Text("StintPilot changes your throttle and brake. Only arm it in an offline, single-player " +
-                "session. This resets every time the app is launched.")
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                hub.singlePlayerConfirmed = true
-                confirmed = true
-                confirmDialog = false
-            }) { Text("Yes, single-player") }
-        },
-        dismissButton = { TextButton(onClick = { confirmDialog = false }) { Text("Cancel") } }
-    )
 }
 
 @Composable
@@ -175,18 +161,28 @@ private fun ForecastRow(row: HudRow) {
 @Composable
 private fun GuardCard(banner: GuardBanner, confirmed: Boolean, onSwitch: (Boolean) -> Unit) {
     val c = if (banner.assistsOn) Green else if (banner.canConfirm) Amber else Red
-    Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, c)) {
+    val canToggle = banner.canConfirm || confirmed
+    Surface(
+        modifier = if (canToggle) Modifier.clickable { onSwitch(!confirmed) } else Modifier,
+        color = Panel,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, c)
+    ) {
         Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(banner.text, color = c, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.width(8.dp))
-            Switch(checked = confirmed, enabled = banner.canConfirm || confirmed, onCheckedChange = onSwitch)
+            Switch(checked = confirmed, enabled = canToggle, onCheckedChange = onSwitch)
         }
     }
 }
 
 @Composable
 private fun PedalToggle(on: Boolean, onChange: (Boolean) -> Unit) {
-    Surface(color = Panel, shape = RoundedCornerShape(14.dp)) {
+    Surface(
+        modifier = Modifier.clickable { onChange(!on) },
+        color = Panel,
+        shape = RoundedCornerShape(14.dp)
+    ) {
         Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Pedal assist", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(8.dp))

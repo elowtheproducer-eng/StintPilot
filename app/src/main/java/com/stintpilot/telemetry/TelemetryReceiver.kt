@@ -330,6 +330,9 @@ class TelemetryReceiver {
             }
 
             val out = buffers[nextIdx]
+            if (latest.game == GameKind.F1 && ForzaPacket.isF1Packet(buf, len)) {
+                out.copyFrom(latest)
+            }
             val result = ForzaPacket.parse(buf, len, out)
             if (ForzaPacket.isUsable(result)) {
                 seq++

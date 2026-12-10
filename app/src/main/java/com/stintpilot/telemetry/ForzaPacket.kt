@@ -179,6 +179,30 @@ class ForzaTelemetry {
         trackOrdinal = 0; game = GameKind.UNKNOWN
         packetLength = 0; layoutGap = 0; rxNs = 0L; seq = 0L
     }
+
+    fun copyFrom(o: ForzaTelemetry) {
+        raceOn = o.raceOn; timestampMs = o.timestampMs
+        accX = o.accX; accY = o.accY; accZ = o.accZ
+        vx = o.vx; vy = o.vy; vz = o.vz; angVelY = o.angVelY; speed = o.speed
+        slipFL = o.slipFL; slipFR = o.slipFR; slipRL = o.slipRL; slipRR = o.slipRR
+        carOrdinal = o.carOrdinal; accel = o.accel; brake = o.brake; clutch = o.clutch
+        handBrake = o.handBrake; gear = o.gear; steer = o.steer
+        rpm = o.rpm; rpmMax = o.rpmMax; rpmIdle = o.rpmIdle
+        yaw = o.yaw; pitch = o.pitch; roll = o.roll
+        ratioFL = o.ratioFL; ratioFR = o.ratioFR; ratioRL = o.ratioRL; ratioRR = o.ratioRR
+        wheelSpeedFL = o.wheelSpeedFL; wheelSpeedFR = o.wheelSpeedFR
+        wheelSpeedRL = o.wheelSpeedRL; wheelSpeedRR = o.wheelSpeedRR
+        combinedFL = o.combinedFL; combinedFR = o.combinedFR
+        combinedRL = o.combinedRL; combinedRR = o.combinedRR
+        power = o.power; torque = o.torque
+        tempFL = o.tempFL; tempFR = o.tempFR; tempRL = o.tempRL; tempRR = o.tempRR
+        fuel = o.fuel; distance = o.distance
+        bestLapS = o.bestLapS; lastLapS = o.lastLapS; curLapS = o.curLapS; raceTimeS = o.raceTimeS
+        lapNumber = o.lapNumber; racePosition = o.racePosition
+        wearFL = o.wearFL; wearFR = o.wearFR; wearRL = o.wearRL; wearRR = o.wearRR
+        trackOrdinal = o.trackOrdinal; game = o.game
+        packetLength = o.packetLength; layoutGap = o.layoutGap; rxNs = o.rxNs; seq = o.seq
+    }
 }
 
 /** Which game family produced a packet. Plain ints so the parser stays allocation-free. */
@@ -202,9 +226,15 @@ object ForzaPacket {
 
     private const val F1_PACKET_MOTION = 0
     private const val F1_PACKET_CAR_TELEMETRY = 6
+    private const val F1_PACKET_MOTION_EX = 13
     private const val F1_MAX_CARS = 22
     private const val F1_MOTION_CAR_BYTES = 60
     private const val DIRT_PACKET_LENGTH = 264
+
+    fun isF1Packet(buf: ByteArray, length: Int): Boolean {
+        val len = if (length > buf.size) buf.size else length
+        return len >= 2 && u16(buf, 0, len) in 2019..2030
+    }
 
     /** True for every result the receiver should publish. */
     fun isUsable(code: Int): Boolean = code == OK || code == PARTIAL
@@ -324,7 +354,8 @@ object ForzaPacket {
     }
 
     private fun parseF1(buf: ByteArray, len: Int, format: Int, out: ForzaTelemetry): Int {
-        out.clear()
+        // Merge F1 sub-packets (Motion, CarTelemetry, MotionEx, etc.) instead of wiping previous fields.
+        if (out.game != GameKind.F1) out.clear()
         out.game = GameKind.F1
         out.packetLength = len
         out.raceOn = 1
@@ -355,6 +386,23 @@ object ForzaPacket {
                 out.vy = wvy
                 out.vz = wvx * fx + wvy * fy + wvz * fz
                 out.speed = hypot(out.vx, out.vz)
+                out.accX = f32(buf, base + 36, len) * 9.81f
+                out.accZ = f32(buf, base + 40, len) * 9.81f
+                out.yaw = f32(buf, base + 48, len)
+                out.pitch = f32(buf, base + 52, len)
+                out.roll = f32(buf, base + 56, len)
+
+                if (format <= 2022) {
+                    val trailer = headerBytes + F1_MAX_CARS * F1_MOTION_CAR_BYTES
+                    if (trailer + 68 <= len) {
+                        out.wheelSpeedRL = f32(buf, trailer + 16, len)
+                        out.wheelSpeedRR = f32(buf, trailer + 20, len)
+                        out.wheelSpeedFL = f32(buf, trailer + 24, len)
+                        out.wheelSpeedFR = f32(buf, trailer + 28, len)
+                        out.angVelY = f32(buf, trailer + 64, len)
+                        fillRatiosFromWheelSpeed(out)
+                    }
+                }
                 return OK
             }
             return PARTIAL
@@ -367,18 +415,57 @@ object ForzaPacket {
                 val kmh = u16(buf, base, len)
                 val mps = kmh / 3.6f
                 out.speed = mps
-                out.vz = mps
+                if (out.vz == 0f) out.vz = mps
                 out.accel = (f32(buf, base + 2, len).coerceIn(0f, 1f) * 255f).roundToInt()
                 out.steer = (f32(buf, base + 6, len).coerceIn(-1f, 1f) * 127f).roundToInt()
                 out.brake = (f32(buf, base + 10, len).coerceIn(0f, 1f) * 255f).roundToInt()
                 out.clutch = ((u8(buf, base + 14, len).coerceIn(0, 100) * 255) / 100)
                 out.gear = s8(buf, base + 15, len)
+                if (base + 18 <= len) out.rpm = u16(buf, base + 16, len).toFloat()
+                return OK
+            }
+            return PARTIAL
+        }
+
+        if (packetId == F1_PACKET_MOTION_EX && format >= 2023) {
+            val trailer = headerBytes
+            if (trailer + 152 <= len) {
+                out.wheelSpeedRL = f32(buf, trailer + 16, len)
+                out.wheelSpeedRR = f32(buf, trailer + 20, len)
+                out.wheelSpeedFL = f32(buf, trailer + 24, len)
+                out.wheelSpeedFR = f32(buf, trailer + 28, len)
+                val rRL = f32(buf, trailer + 32, len)
+                val rRR = f32(buf, trailer + 36, len)
+                val rFL = f32(buf, trailer + 40, len)
+                val rFR = f32(buf, trailer + 44, len)
+                if (rRL != 0f || rRR != 0f || rFL != 0f || rFR != 0f) {
+                    out.ratioRL = rRL; out.ratioRR = rRR; out.ratioFL = rFL; out.ratioFR = rFR
+                } else {
+                    fillRatiosFromWheelSpeed(out)
+                }
+                out.slipRL = f32(buf, trailer + 48, len)
+                out.slipRR = f32(buf, trailer + 52, len)
+                out.slipFL = f32(buf, trailer + 56, len)
+                out.slipFR = f32(buf, trailer + 60, len)
+                out.angVelY = f32(buf, trailer + 148, len)
                 return OK
             }
             return PARTIAL
         }
 
         return PARTIAL
+    }
+
+    private fun fillRatiosFromWheelSpeed(out: ForzaTelemetry) {
+        val carSpd = max(abs(out.vz), out.speed)
+        val hasWheels = out.wheelSpeedFL != 0f || out.wheelSpeedFR != 0f ||
+            out.wheelSpeedRL != 0f || out.wheelSpeedRR != 0f
+        if (carSpd > 2f && hasWheels) {
+            out.ratioFL = ((out.wheelSpeedFL - carSpd) / carSpd).coerceIn(-1.5f, 2f)
+            out.ratioFR = ((out.wheelSpeedFR - carSpd) / carSpd).coerceIn(-1.5f, 2f)
+            out.ratioRL = ((out.wheelSpeedRL - carSpd) / carSpd).coerceIn(-1.5f, 2f)
+            out.ratioRR = ((out.wheelSpeedRR - carSpd) / carSpd).coerceIn(-1.5f, 2f)
+        }
     }
 
     private fun isDirtPacket(buf: ByteArray, len: Int): Boolean {
@@ -395,6 +482,7 @@ object ForzaPacket {
         out.packetLength = len
         out.raceOn = 1
         out.timestampMs = (f32(buf, 0, len) * 1000f).toInt()
+        out.distance = f32(buf, 12, len)
         out.speed = f32(buf, 28, len)
         val wvx = f32(buf, 32, len)
         val wvy = f32(buf, 36, len)
@@ -408,11 +496,20 @@ object ForzaPacket {
         out.vx = wvx * rx + wvy * ry + wvz * rz
         out.vy = wvy
         out.vz = wvx * fx + wvy * fy + wvz * fz
+        out.wheelSpeedRL = f32(buf, 100, len)
+        out.wheelSpeedRR = f32(buf, 104, len)
+        out.wheelSpeedFL = f32(buf, 108, len)
+        out.wheelSpeedFR = f32(buf, 112, len)
+        fillRatiosFromWheelSpeed(out)
         out.accel = (f32(buf, 116, len).coerceIn(0f, 1f) * 255f).roundToInt()
         out.steer = (f32(buf, 120, len).coerceIn(-1f, 1f) * 127f).roundToInt()
         out.brake = (f32(buf, 124, len).coerceIn(0f, 1f) * 255f).roundToInt()
         out.clutch = (f32(buf, 128, len).coerceIn(0f, 1f) * 255f).roundToInt()
         out.gear = f32(buf, 132, len).roundToInt()
+        out.accX = f32(buf, 136, len) * 9.81f
+        out.accZ = f32(buf, 140, len) * 9.81f
+        out.lapNumber = f32(buf, 144, len).roundToInt()
+        out.rpm = f32(buf, 148, len) * 10f
         return OK
     }
 

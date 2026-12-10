@@ -73,6 +73,13 @@ object GameProfiles {
         fuelSupported = true, fuelReserve = 0.03f, lapCounterBase = 1
     )
 
+    val DIRT = GameProfile(
+        id = "dirt", name = "DiRT / WRC / GRID", kind = GameKind.DIRT,
+        tireWearScale = TireWearScale.NONE,
+        tireCliffWear = 1f, tireDeadWear = 1f, tireCurvePrior = 0f,
+        fuelSupported = false, fuelReserve = 0f, lapCounterBase = 0
+    )
+
     val UNSUPPORTED = GameProfile(
         id = "generic", name = "Generic", kind = GameKind.UNKNOWN,
         tireWearScale = TireWearScale.NONE,
@@ -80,12 +87,13 @@ object GameProfiles {
         fuelSupported = false, fuelReserve = 0f, lapCounterBase = 0
     )
 
-    val all: List<GameProfile> = listOf(FORZA_MOTORSPORT, FORZA_HORIZON, F1)
+    val all: List<GameProfile> = listOf(FORZA_MOTORSPORT, FORZA_HORIZON, F1, DIRT)
 
     fun forKind(kind: Int): GameProfile = when (kind) {
         GameKind.FORZA_MOTORSPORT -> FORZA_MOTORSPORT
         GameKind.FORZA_HORIZON -> FORZA_HORIZON
         GameKind.F1 -> F1
+        GameKind.DIRT -> DIRT
         else -> UNSUPPORTED
     }
 }
