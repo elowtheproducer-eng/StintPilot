@@ -208,7 +208,7 @@ class PedalEngine {
                 CarCategory.GT -> if (isTrailBraking) -0.10f else -0.14f
                 CarCategory.TOURING -> if (isTrailBraking) -0.10f else -0.15f
                 CarCategory.ROAD -> if (isTrailBraking) -0.08f else -0.12f
-                CarCategory.RALLY -> if (isTrailBraking) -0.18f else -0.24f
+                CarCategory.RALLY -> if (isTrailBraking) -0.16f else -0.22f
                 CarCategory.AUTO -> if (isTrailBraking) -0.11f else -0.16f
             }
             val minRatio = min(min(t.ratioFL, t.ratioFR), min(t.ratioRL, t.ratioRR))
@@ -224,7 +224,7 @@ class PedalEngine {
                 targetBrakeCap = min(targetBrakeCap, if (effCat == CarCategory.RALLY) 0.65f else 0.55f)
             } else if (minRatio < lockThresh) {
                 val excess = (lockThresh - minRatio).coerceIn(0f, 0.6f)
-                val gain = if (effCat == CarCategory.RALLY) 1.0f else 1.4f
+                val gain = if (effCat == CarCategory.RALLY) 1.35f else 1.4f
                 targetBrakeCap = min(targetBrakeCap, (1f - excess * gain).coerceIn(0.45f, 0.96f))
             }
 
