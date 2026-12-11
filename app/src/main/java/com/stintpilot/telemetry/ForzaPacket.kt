@@ -417,7 +417,7 @@ object ForzaPacket {
         if (format >= 2023) {
             if (sessionUid != out.f1SessionUid) {
                 out.f1SessionUid = sessionUid
-                out.f1LastSessionTimeMs = -1
+                out.f1LastSessionTimeMs = out.timestampMs
                 out.rewindCount = 0
                 out.f1RewindAckLap = 0
                 out.lapNumber = 0
