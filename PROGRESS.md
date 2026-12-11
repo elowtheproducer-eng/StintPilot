@@ -97,6 +97,14 @@
 - [x] **Follow-up compile & test fixes:** Fixed `TelemetryReceiverTest` signatures (`start(port)`, `packets=`, top-level `DrainedPacket`), fixed `StintTracker` early return for DiRT (`profile.kind == 0`), and added `LatencyEstimatorTest` cases for 400 ms periodic toggles, random 200–1600 ms toggles, and 80->5000 ms delay ramp.
 - [x] **Section 7 review fixes (latest):** Fixed `TelemetryReceiverTest` `AssistTuning.DEFAULT_PORT` import; rewrote `GripEnvelope` with per-bin `learned`, EMA (`tau=0.20 s`), dwell `>=0.3 s`, `isLearned(speed)` gating `latDemand` in `PedalEngine`, and updated `GripEnvelopeTest` (keeping `PedalEngineReplayTest` untouched); made `LatencyEstimator` lag sweep incremental (`<=40` lags/tick, `100 ms` sweep rate limit) and updated `LatencyEstimatorTest` to 250 Hz/60 Hz streams + bounded-ops test; triggered `HudModel.udpSetupSummary` broadcast hint on `latencyMs > 150 || queueGrowthMs > 150` (wired in `StintControls`); moved `BrakeCeiling` JSON serialization out of `assist/` into `GameProfileStore`.
 
+
+### Section 8 - Static limits, per-game isolation, rewind, media diet, controller I/O & backup (completed)
+- [x] **8A Static assist limits:** Deleted `BrakeCeiling` & `GripEnvelope`; added pure-Kotlin `assist/AssistLimits.kt` (`TrimCause`, `AssistLimitSet`, `AssistLimitTable`) with static per-game and per-`CarCategory` limits, F1 game-time confirmation (`t.timestampMs`), degraded `150..400 ms` & `>400 ms` passthrough, `log_version=3` (`brake_trim_cause`, `throttle_trim_cause`, 1 Hz `trim_summary`), optional live HUD limit line, `GameProfileDialog` limit editor, `tools/analyze_log.py` trim breakdown + wheelspin p99 limit suggestion, `replay_20261211_excerpt.csv`, and unit tests (`AssistLimitsTest`, `PedalEngineReplayTest`, `PedalEngineTest`, `AllGamesAssistTest`)
+- [x] **8B Per-game isolation:** Strict isolation keyed by `GameKind` and `CarCategory`; `UNKNOWN` passthrough; legacy Forza/DiRT defaults preserved; Forza rad/s documented in `HudModel.gameUnitsHelpText` & `DESIGN_NOTES.md`; reset engine/estimator/controller/shaper on `latest.game` change; `analyze_log.py` rejects mixed/unknown games
+- [x] **8C Rewind, receiver & media diet:** `ForzaPacket` (`rewindCount` on any F1 packet, lower lap accepted only after rewind, new `sessionUID` resets), `StintTracker` (`rewind_detected` keeping history & marking lap unclean), `LatencyEstimator` (rewind before 5 s gap rule, untrusted clock until post-rewind echo); zero-alloc `TelemetryReceiver` non-blocking `Selector` drain + F1 ID filtering outside `{0,1,2,6,7,10,13}`; `mediaDiet` (default on, 720p ladder, `videoBitrateCapMbps` 1..150 default 2 replacing `b=AS:`, strip video `nack`/`nack pli`/`ccm fir`, `NullVideoDecoderFactory`, level 0/1/2 ladder with 15 s pre-drive fallback + 3 s pedal-echo HUD prompt, Opus min + muted audio, `video_kbps` in `rx_health`); Wi-Fi check & `wifi_lock` logging; `HudModel` >20 s late-data hint & 60 s media level readout; `analyze_log.py` 10 s link-health; unit tests (`F1PacketStrategy2025Test`, `StintTrackerTest`, `LatencyEstimatorTest`, `TelemetryReceiverTest`, `MediaDietTest`, `HudModelTest`)
+- [x] **8D Controller vibration, trigger rumble & stick inversion:** `RumbleOutput` diagnostics (`vibratorIds.size`, device name, `hasVibrator`, 1-motor disable), `RumbleMixer` trigger-to-body 20..120 ms (default 30 ms) waveform + combined per-motor mixing (0..255), `DriftSettings` rumble & stick invert fields (`invertLeftX/Y`, `invertRightX/Y`), "Test rumble" UI buttons, stick inversion in `DriftInputLoop` before `PedalEngine`/steering/`submitAndPump`, post-inversion `pad_lx` logging, hardware limits in `DESIGN_NOTES.md`, and `VibrationReportTest`
+- [x] **8E Save, backup, restore & reset:** Pure-Kotlin `ProfileBackup` JSON envelope (`format: "stintpilot-backup"`, `schema: 1`) with SAF `ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`, preview + per-section Replace/Merge, 5-file auto-backup in app storage, confirmation-gated reset buttons, atomic temp-file-then-rename off `drift-input`, and `ProfileBackupTest`
+
 ## Remaining
 - [ ] **CI compile & test verification:** Per the repo rule, no local Gradle/kotlinc builds or tests were run; GitHub Actions CI run is unverified until pushed.
 
@@ -104,3 +112,10 @@
 - A log or hex dump from Forza Motorsport with tires worn, to confirm the wear scale (0 = new, 1 = worn assumed)
 - A screenshot of the HUD on your Redmi in landscape, so placement can be tuned (CI cannot check layout)
 - F1 25 `_hex_` capture log from a 3-lap run (assists off) to confirm field offsets and tune `GameProfile.F1` cliff/dead/prior from real wear
+
+## Files to delete
+Because section zips contain only new and edited files, remove these four retired Section 7 files from the repo when applying the Section 8 zip:
+- `app/src/main/java/com/stintpilot/assist/BrakeCeiling.kt`
+- `app/src/main/java/com/stintpilot/assist/GripEnvelope.kt`
+- `app/src/test/java/com/stintpilot/assist/BrakeCeilingTest.kt`
+- `app/src/test/java/com/stintpilot/assist/GripEnvelopeTest.kt`
