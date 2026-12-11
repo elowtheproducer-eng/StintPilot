@@ -547,11 +547,55 @@ fun DriftOverlayScreen(
                         }
                     }
 
-                    SettingToggle("Controller vibration", tuning.rumbleEnabled, enabled) { v ->
+                    LaunchedEffect(rumbleOutput) { rumbleOutput?.refreshDiagnostics() }
+                    val motorCount = rumbleOutput?.lastMotorCount ?: 2
+                    val oneMotorOnly = rumbleOutput != null && motorCount == 1
+                    if (rumbleOutput != null) {
+                        Text(
+                            "Pad: ${rumbleOutput.lastDeviceName} • motors=$motorCount • hasVibrator=${rumbleOutput.lastHasVibrator}",
+                            color = Color(0xFF9FB0C4),
+                            fontSize = 11.sp
+                        )
+                        if (oneMotorOnly) {
+                            Text(
+                                "1-motor controller: left/right cannot be separated; mirror disabled",
+                                color = Color(0xFFFFB020),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    SettingToggle("Controller vibration (Master)", tuning.rumbleEnabled, enabled) { v ->
                         updateTuning { it.copy(rumbleEnabled = v) }
                     }
-                    SettingSlider("Vibration Strength", "${(tuning.rumbleStrength * 100).roundToInt()}%", tuning.rumbleStrength, 0f..1f, enabled) { v ->
+                    SettingSlider("Master Strength", "${(tuning.rumbleStrength * 100).roundToInt()}%", tuning.rumbleStrength, 0f..1f, enabled) { v ->
                         updateTuning { it.copy(rumbleStrength = v) }
+                    }
+                    SettingToggle("Body Rumble", tuning.rumbleBodyEnabled, enabled && tuning.rumbleEnabled) { v ->
+                        updateTuning { it.copy(rumbleBodyEnabled = v) }
+                    }
+                    SettingSlider("Body Strength", "${(tuning.rumbleBodyStrength * 100).roundToInt()}%", tuning.rumbleBodyStrength, 0f..1f, enabled && tuning.rumbleBodyEnabled) { v ->
+                        updateTuning { it.copy(rumbleBodyStrength = v) }
+                    }
+                    SettingToggle("Trigger Rumble (Pulse)", tuning.rumbleTriggerEnabled, enabled && tuning.rumbleEnabled) { v ->
+                        updateTuning { it.copy(rumbleTriggerEnabled = v) }
+                    }
+                    SettingSlider("Trigger Strength", "${(tuning.rumbleTriggerStrength * 100).roundToInt()}%", tuning.rumbleTriggerStrength, 0f..1f, enabled && tuning.rumbleTriggerEnabled) { v ->
+                        updateTuning { it.copy(rumbleTriggerStrength = v) }
+                    }
+                    SettingSlider("Trigger Pulse Width", "${tuning.rumbleTriggerPulseMs} ms", tuning.rumbleTriggerPulseMs.toFloat(), 20f..120f, enabled && tuning.rumbleTriggerEnabled) { v ->
+                        updateTuning { it.copy(rumbleTriggerPulseMs = v.roundToInt().coerceIn(20, 120)) }
+                    }
+                    SettingToggle("Mirror Left / Right Motors", tuning.rumbleMirror, enabled && !oneMotorOnly) { v ->
+                        updateTuning { it.copy(rumbleMirror = v) }
+                    }
+                    if (rumbleOutput != null) {
+                        Text("Test rumble", color = Color(0xFF9FB0C4), fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { rumbleOutput.testRumble(com.stintpilot.input.TestRumblePart.LEFT_BODY) }) { Text("L Body", fontSize = 11.sp) }
+                            OutlinedButton(onClick = { rumbleOutput.testRumble(com.stintpilot.input.TestRumblePart.RIGHT_BODY) }) { Text("R Body", fontSize = 11.sp) }
+                            OutlinedButton(onClick = { rumbleOutput.testRumble(com.stintpilot.input.TestRumblePart.LEFT_TRIGGER) }) { Text("L Trig", fontSize = 11.sp) }
+                            OutlinedButton(onClick = { rumbleOutput.testRumble(com.stintpilot.input.TestRumblePart.RIGHT_TRIGGER) }) { Text("R Trig", fontSize = 11.sp) }
+                        }
                     }
                     AssistSettingsSection(
                         assist = tuning.assist,
@@ -588,8 +632,21 @@ fun DriftOverlayScreen(
                     SettingSlider("Output Scale", "${(tuning.outputScale * 100).roundToInt()}%", tuning.outputScale, 0.5f..1.25f, enabled) { v ->
                         updateTuning { it.copy(outputScale = v) }
                     }
-                    SettingToggle("Invert Steering Output", tuning.invertOutput, enabled) { v ->
+                    SettingToggle("Invert Assisted Steering Output (assist only)", tuning.invertOutput, enabled) { v ->
                         updateTuning { it.copy(invertOutput = v) }
+                    }
+                    Text("Raw Stick Inversion (applies before assist & console)", color = Color(0xFF9FB0C4), fontSize = 11.sp)
+                    SettingToggle("Invert Left Stick X", tuning.invertLeftX, enabled) { v ->
+                        updateTuning { it.copy(invertLeftX = v) }
+                    }
+                    SettingToggle("Invert Left Stick Y", tuning.invertLeftY, enabled) { v ->
+                        updateTuning { it.copy(invertLeftY = v) }
+                    }
+                    SettingToggle("Invert Right Stick X", tuning.invertRightX, enabled) { v ->
+                        updateTuning { it.copy(invertRightX = v) }
+                    }
+                    SettingToggle("Invert Right Stick Y", tuning.invertRightY, enabled) { v ->
+                        updateTuning { it.copy(invertRightY = v) }
                     }
                     SettingSlider("Snap Ramp Time", if (tuning.snapRampMs == 0) "Instant" else "${tuning.snapRampMs} ms", tuning.snapRampMs.toFloat(), 0f..300f, enabled) { v ->
                         updateTuning { it.copy(snapRampMs = v.roundToInt()) }

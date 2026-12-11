@@ -184,6 +184,7 @@ class PedalEngineTest {
         }
         for (i in 1..15) {
             t.seq = i.toLong()
+            t.timestampMs = 1000 + i * 8
             eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
         }
         assertTrue(eng.brakeTrimmed)

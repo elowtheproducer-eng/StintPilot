@@ -79,7 +79,7 @@ class AllGamesAssistTest {
         val t = ForzaTelemetry()
         val m = f1Motion2023(vx = 0f, vz = 40f)
         val c = f1CarTelemetry2023(kmh = 144, brake = 1f)
-        val ex = f1MotionEx2023(wheelSpeeds = 38f, ratioFL = -0.35f)
+        val ex = f1MotionEx2023(wheelSpeeds = 20f, ratioFL = -0.35f)
 
         assertEquals(ForzaPacket.OK, ForzaPacket.parse(m, m.size, t))
         assertEquals(ForzaPacket.OK, ForzaPacket.parse(c, c.size, t))
@@ -92,6 +92,7 @@ class AllGamesAssistTest {
         val push = PedalShaping(StrategyMode.PUSH.brakePeakMult, StrategyMode.PUSH.throttleRampPerSec, StrategyMode.PUSH.throttlePeakMult)
         for (i in 1..20) {
             t.seq = i.toLong()
+            t.timestampMs = 1000 + i * 8
             eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, shaping = push)
         }
         assertTrue(eng.brakeTrimmed)
@@ -111,6 +112,7 @@ class AllGamesAssistTest {
         val push = PedalShaping(StrategyMode.PUSH.brakePeakMult, StrategyMode.PUSH.throttleRampPerSec, StrategyMode.PUSH.throttlePeakMult)
         for (i in 1..20) {
             t.seq = i.toLong()
+            t.timestampMs = 1000 + i * 8
             eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, shaping = push)
         }
         assertTrue(eng.brakeTrimmed)
@@ -130,6 +132,7 @@ class AllGamesAssistTest {
                 val shaping = PedalShaping(mode.brakePeakMult, mode.throttleRampPerSec, mode.throttlePeakMult)
                 for (i in 1..20) {
                     t.seq = i.toLong()
+                    t.timestampMs = 1000 + i * 8
                     eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, shaping = shaping)
                 }
                 assertTrue("Mode ${mode.name} in game $g should prevent brake lock", eng.brakeTrimmed && eng.brakeOut < 0.85f)
@@ -242,13 +245,14 @@ class AllGamesAssistTest {
         val f1Low = PedalEngine()
         val f1High = PedalEngine()
         val tLow = ForzaTelemetry().apply {
-            raceOn = 1; game = GameKind.F1; speed = 18f; vz = 18f; ratioRL = 0.19f; seq = 1L
+            raceOn = 1; game = GameKind.F1; speed = 18f; vz = 18f; ratioRL = 0.25f; seq = 1L
         }
         val tHigh = ForzaTelemetry().apply {
             raceOn = 1; game = GameKind.F1; speed = 75f; vz = 75f; ratioRL = 0.19f; seq = 1L
         }
         for (i in 1..15) {
             tLow.seq = i.toLong(); tHigh.seq = i.toLong()
+            tLow.timestampMs = 1000 + i * 8; tHigh.timestampMs = 1000 + i * 8
             f1Low.tick(0f, 1.0f, 0f, 0.008f, tLow, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
             f1High.tick(0f, 1.0f, 0f, 0.008f, tHigh, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
         }

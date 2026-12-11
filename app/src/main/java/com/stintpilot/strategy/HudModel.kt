@@ -1,5 +1,8 @@
 package com.stintpilot.strategy
 
+import com.stintpilot.assist.TrimCause
+import com.stintpilot.telemetry.GameKind
+
 import java.util.Locale
 import kotlin.math.max
 
@@ -174,6 +177,65 @@ object HudModel {
             null
         }
         return UdpSetupSummary(line, hint)
+    }
+
+
+    fun trimLine(cause: Int, value: Float, limit: Float): String {
+        if (cause == TrimCause.NONE) return ""
+        val label = TrimCause.hudLabel(cause)
+        return when (cause) {
+            TrimCause.BRAKE_LOCK -> String.format(Locale.US, "%s %.2f < %.2f", label, value, limit)
+            TrimCause.LATE_DATA -> label
+            TrimCause.THR_LATERAL -> String.format(Locale.US, "%s %.1f > %.1f", label, value, limit)
+            else -> String.format(Locale.US, "%s %.2f > %.2f", label, value, limit)
+        }
+    }
+
+    fun gameUnitsHelpText(gameKind: Int): String = when (gameKind) {
+        GameKind.F1 -> "F1: wheel speeds in m/s; lock uses wheel speed < ratio x car speed."
+        GameKind.DIRT -> "DiRT: wheel speeds in m/s; positive slip ratio = wheelspin."
+        GameKind.FORZA_HORIZON, GameKind.FORZA_MOTORSPORT ->
+            "Forza: wheel rotation is reported in rad/s, so wheel < ratio x speed only catches near-total lock; slip ratio handles normal lock."
+        else -> "Unknown game: assists pass through unchanged."
+    }
+
+    const val ASSIST_LIMITS_TITLE = "Static Assist Limits"
+    const val LABEL_BRAKE_MAX_PRESSURE = "Brake max pressure (0.30..1.00)"
+    const val LABEL_LOCK_RATIO = "Lock wheel-speed ratio (0.40..0.95)"
+    const val LABEL_LOCK_CONFIRM_MS = "Lock confirm time (ms)"
+    const val LABEL_BRAKE_LIFT_STRENGTH = "Brake lift strength (0..1)"
+    const val LABEL_BRAKE_RELEASE_RATE = "Brake release (/s, 0.5..60)"
+    const val LABEL_WHEELSPIN_THRESH = "Wheelspin slip threshold (0.05..0.60)"
+    const val LABEL_WHEELSPIN_CONFIRM_MS = "Wheelspin confirm time (ms)"
+    const val LABEL_LATERAL_LIMITS = "Lateral limits Low / Mid / High (m/s^2, 10..70)"
+    const val LABEL_SPIN_CATCH_BETA = "Spin catch beta threshold (rad, 0.08..0.50)"
+    const val LABEL_THROTTLE_CUT_STRENGTH = "Throttle cut strength (0..1)"
+    const val LABEL_THROTTLE_RELEASE_RATE = "Throttle release (/s, 0.5..60)"
+
+    const val LATE_DATA_TOGGLE_HINT =
+        "Telemetry still late: toggle UDP Data Out off and on in the F1 settings"
+    const val MEDIA_OFF_NO_ECHO_PROMPT =
+        "No input echo with media off: tap to retry with media on"
+
+    fun lateDataHint(assistsPausedLate: Boolean, lateDurationMs: Long): String? =
+        if (assistsPausedLate && lateDurationMs > 20_000L) LATE_DATA_TOGGLE_HINT else null
+
+    fun mediaLevelLine(level: Int, elapsedMs: Long): String? {
+        if (elapsedMs !in 0L..60_000L) return null
+        return when (level) {
+            0 -> "Media: OFF (L0)"
+            1 -> "Media: DIET (L1)"
+            2 -> "Media: FULL (L2)"
+            else -> null
+        }
+    }
+
+    fun wifiSetupWarning(freqMhz: Int, rssiDbm: Int, linkSpeedMbps: Int): String? {
+        val reasons = mutableListOf<String>()
+        if (freqMhz in 2400..2500) reasons += "2.4 GHz Wi-Fi"
+        if (rssiDbm in -126..-68) reasons += "weak signal ($rssiDbm dBm)"
+        if (linkSpeedMbps in 1..149) reasons += "slow link ($linkSpeedMbps Mbps)"
+        return if (reasons.isEmpty()) null else "Wi-Fi check: ${reasons.joinToString(", ")}"
     }
 
     private const val DASH = "-"

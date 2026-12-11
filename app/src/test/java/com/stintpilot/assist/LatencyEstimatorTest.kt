@@ -331,4 +331,122 @@ class LatencyEstimatorTest {
         assertFalse(eng.brakeTrimmed)
         assertFalse(eng.throttleTrimmed)
     }
+
+    @Test
+    fun lateEcho4960MsPausesAssistsAndGivesPassthrough() {
+        val est = LatencyEstimator()
+        val q = ArrayDeque<Pair<Int, Float>>()
+        runStream(
+            est = est,
+            startMs = 0,
+            endMs = 12000,
+            lagMs = 4960,
+            q = q,
+            pedalAtMs = { tMs -> if ((tMs % 2000) in 200 until 900) 0.9f else 0f }
+        )
+        assertTrue("Expected 4900..5020, got ${est.latencyMs}", est.latencyMs in 4900..5020)
+        assertFalse(est.dataAgeOk)
+
+        val eng = PedalEngine()
+        val t = ForzaTelemetry().apply {
+            game = GameKind.F1
+            raceOn = 1
+            speed = 50f
+            wheelSpeedRL = 80f
+            wheelSpeedRR = 80f
+            wheelSlipRL = 0.40f
+            wheelSlipRR = 0.40f
+        }
+        eng.tick(
+            rawBrake = 0f,
+            rawThrottle = 1.0f,
+            rawSteer = 0f,
+            dtSec = 0.016f,
+            t = t,
+            telemetryFresh = true,
+            enabled = true,
+            dataAgeOk = est.dataAgeOk,
+            latencyMs = est.latencyMs
+        )
+        assertEquals(1.0f, eng.throttleOut, 1e-5f)
+        assertFalse(eng.throttleTrimmed)
+    }
+
+    @Test
+    fun lagDroppingFrom5sTo40msRecoversWithinSeconds() {
+        val est = LatencyEstimator()
+        val q = ArrayDeque<Pair<Int, Float>>()
+        runStream(
+            est = est,
+            startMs = 0,
+            endMs = 8000,
+            lagMs = 5000,
+            q = q,
+            pedalAtMs = { tMs -> if ((tMs % 1500) in 200 until 700) 0.9f else 0f }
+        )
+        assertFalse(est.dataAgeOk)
+        q.clear()
+        runStream(
+            est = est,
+            startMs = 8000,
+            endMs = 13000,
+            lagMs = 40,
+            q = q,
+            pedalAtMs = { tMs -> if ((tMs % 600) in 100 until 400) 0.9f else 0f }
+        )
+        assertTrue("Expected < 100 ms, got ${est.latencyMs}", est.latencyMs in 0..99)
+        assertTrue(est.dataAgeOk)
+    }
+
+    @Test
+    fun rewindAt40msLagProducesNoPause() {
+        val est = LatencyEstimator()
+        val q = ArrayDeque<Pair<Int, Float>>()
+        runStream(
+            est = est,
+            startMs = 0,
+            endMs = 4000,
+            lagMs = 40,
+            q = q,
+            pedalAtMs = { tMs -> if ((tMs % 800) in 100 until 450) 0.9f else 0f }
+        )
+        assertTrue(est.dataAgeOk)
+        // Rewind: 2.9 s silence, game time jumps back 14.6 s
+        est.onPacket(arrivalNs = 6_900_000_000L, gameTimeMs = 2000, gameBrakeNorm = 0f, gameAccelNorm = 0f, raceOn = 1)
+        assertTrue(est.dataAgeOk)
+    }
+
+    @Test
+    fun lag5sThenRewind6600msThen700msConvergesAndStaysPaused() {
+        val est = LatencyEstimator()
+        val q = ArrayDeque<Pair<Int, Float>>()
+        runStream(
+            est = est,
+            startMs = 0,
+            endMs = 8000,
+            lagMs = 5000,
+            q = q,
+            pedalAtMs = { tMs -> if ((tMs % 1500) in 200 until 700) 0.9f else 0f }
+        )
+        assertFalse(est.dataAgeOk)
+        q.clear()
+        // 6.6 s silence + game time jump back 5936 ms, then 700 ms lag
+        var gameTimeOffset = -5936
+        for (tMs in 14600 until 21000 step 4) {
+            val sent = if ((tMs % 1000) in 200 until 600) 0.9f else 0f
+            est.recordSent(tMs * 1_000_000L, sent, 0f)
+            q.addLast((tMs + 700) to sent)
+            if (tMs % 16 == 0) {
+                var ev = 0f
+                while (q.isNotEmpty() && q.first().first <= tMs) {
+                    ev = q.removeFirst().second
+                }
+                est.onPacket(tMs * 1_000_000L, tMs + gameTimeOffset, ev, 0f, 1)
+            } else {
+                est.updateDataAge(tMs * 1_000_000L)
+            }
+        }
+        assertTrue("Expected 600..800 ms, got ${est.latencyMs}", est.latencyMs in 600..800)
+        assertFalse(est.dataAgeOk)
+    }
 }

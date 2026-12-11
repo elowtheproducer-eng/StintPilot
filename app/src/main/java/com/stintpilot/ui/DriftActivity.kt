@@ -89,7 +89,7 @@ class DriftActivity : ComponentActivity() {
         window.attributes = lp
 
         osHints = OsHints(this)
-        osHints.applyAll()
+        val initialWifiLockHeld = osHints.applyAll()
 
         rumble = RumbleOutput(this)
         physicalPad = PhysicalPad()
@@ -100,6 +100,7 @@ class DriftActivity : ComponentActivity() {
             logRecording = true
             log.start()
             log.event("session start log=$path")
+            log.event("wifi_lock held=$initialWifiLockHeld")
         }
         inputLoop = DriftInputLoop(
             physicalPad = physicalPad,
@@ -117,6 +118,7 @@ class DriftActivity : ComponentActivity() {
         val initIp = DriftSettings.tuning.assist.telemetryBindIp
         telemetryExec.execute { telemetryReceiver.configure(initPort, initIp) }
         startNetWatch()
+        checkWifiInfoOnce()
 
         val practiceMode = intent.getBooleanExtra(EXTRA_PRACTICE_MODE, false)
         if (practiceMode) {
@@ -146,7 +148,12 @@ class DriftActivity : ComponentActivity() {
             )
             MaterialTheme(colorScheme = colorScheme) {
                 Box(Modifier.fillMaxSize()) {
-                    RaceHud(stintHub)
+                    RaceHud(stintHub, onRetryMediaOn = {
+                        val nextLevel = (stintHub.activeMediaLevel + 1).coerceIn(1, 2)
+                        Thread {
+                            peerManager?.restartWithMediaLevel(nextLevel)
+                        }.start()
+                    })
                     StintControls(
                         hub = stintHub,
                         linkStatus = linkStatus,
@@ -164,6 +171,7 @@ class DriftActivity : ComponentActivity() {
                             Thread { telemetryReceiver.selfTest(ips) }.start()
                         },
                         onLeave = { leaveDriftMode() },
+                        rumbleOutput = rumble,
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
                 }
@@ -192,6 +200,7 @@ class DriftActivity : ComponentActivity() {
 
         val pm = PeerManager(
             context = this,
+            consoleId = consoleId,
             onInputChannelReady = { dc ->
                 inputChannel = InputChannel(WebRtcInputTransportSink(dc))
             },
@@ -211,6 +220,18 @@ class DriftActivity : ComponentActivity() {
             onInputMessage = { bytes ->
                 val report = VibrationReport()
                 if (VibrationParser.parse(bytes, bytes.size, report)) rumble.onReport(report)
+            },
+            onMediaLevelChanged = { level ->
+                stintHub.activeMediaLevel = level
+            },
+            onVideoKbpsUpdated = { kbps ->
+                stintHub.videoKbps = kbps
+            },
+            onInputOpen = {
+                startPedalEchoWatch()
+            },
+            isDrivingProvider = {
+                physicalPad.lt > 0.1f || physicalPad.rt > 0.1f || kotlin.math.abs(physicalPad.lx) > 0.15f
             }
         )
         peerManager = pm
@@ -226,6 +247,51 @@ class DriftActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        if (::osHints.isInitialized) {
+            val held = osHints.applyWifiLock()
+            stintLog?.event("wifi_lock held=$held")
+        }
+    }
+
+    private fun checkWifiInfoOnce() {
+        Thread {
+            runCatching {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                @Suppress("DEPRECATION")
+                val info = wm?.connectionInfo ?: return@Thread
+                stintHub.wifiWarning = com.stintpilot.strategy.HudModel.wifiSetupWarning(
+                    freqMhz = info.frequency,
+                    rssiDbm = info.rssi,
+                    linkSpeedMbps = info.linkSpeed
+                )
+            }
+        }.start()
+    }
+
+    private fun startPedalEchoWatch() {
+        if (stintHub.activeMediaLevel != 0) return
+        Thread({
+            var firstPressMs = 0L
+            while (!isFinishing && !isDestroyed && stintHub.activeMediaLevel == 0) {
+                val pressed = stintHub.liveRawLt > 0.25f || stintHub.liveRawRt > 0.25f
+                val echoSeen = inputLoop.latencyEstimator.latencyMs >= 0 ||
+                    stintHub.liveGameLt > 0.05f || stintHub.liveGameRt > 0.05f
+                if (echoSeen) return@Thread
+                val now = SystemClock.elapsedRealtime()
+                if (pressed && firstPressMs == 0L) {
+                    firstPressMs = now
+                }
+                if (firstPressMs > 0L && now - firstPressMs >= 3_000L) {
+                    stintHub.mediaOffNoEchoPrompt = true
+                    return@Thread
+                }
+                try {
+                    Thread.sleep(100L)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+            }
+        }, "pedal-echo-watch").apply { isDaemon = true }.start()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

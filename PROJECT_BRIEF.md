@@ -45,7 +45,7 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 - Bank lives in a user-selected folder, independent of app version/package storage (a v1 bank works in v9).
   On select/load, scan against this version's manifest (`VoiceLines`) and offer to generate only missing lines.
 - No drift recorder: this app is not for drifting.
-- Label every zip by section: `StintPilot-section<N>.zip` (Sections 1–7 are complete).
+- Label every zip by section: `StintPilot-section<N>.zip` (Sections 1–8 are complete).
 
 ## Race HUD (Section 5)
 - `RaceHud` (top-left forecast card, top-right single-player switch and Pedal assist toggle, bottom three large mode cards).
@@ -64,3 +64,10 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 - **Zero-alloc fixes:** `PedalShapingCache` refreshes only on `DriftTuning` change; `StintSessionLog` uses a preallocated 8192-slot ring (`logPacket`) with zero heap allocation on `drift-input`.
 - **Predictive assists (`BrakeCeiling`, `GripEnvelope`):** 16-bin speed-indexed brake ceiling (3-packet lock debounce, aero monotone smoothing, persisted in `GameProfileStore`) and 16-bin lateral grip envelope replacing `|accX|/14` with 1.08 deadband.
 - **Log v2 & Analyzer:** `log_version=2` columns, `stintpilot_hex_<stamp>.txt` (first 3 packets per F1 ID, 64 KB cap), health/latency/parse events, and `tools/analyze_log.py` latency gate + per-lap table.
+
+## Section 8 — Static Assist Limits, Per-Game Isolation, Rewind, Media Diet, Rumble & Backup
+- **8A Static Assist Limits:** Removed `BrakeCeiling` and `GripEnvelope` learning; `assist/AssistLimits.kt` holds static per-game and per-`CarCategory` limits editable in `GameProfileDialog`, with F1 game-time confirmation (`t.timestampMs`), `TrimCause` logging (`log_version=3`, `brake_trim_cause`, `throttle_trim_cause`, 1 Hz `trim_summary`), optional live HUD limit line, and `tools/analyze_log.py` trim breakdown + wheelspin p99 limit suggestion.
+- **8B Per-Game Isolation:** Strict isolation keyed by `GameKind` and `CarCategory`; `UNKNOWN` passes through; switching `latest.game` resets `PedalEngine`, `LatencyEstimator`, `AssistController`, `StickShaper`, and trim counters; `analyze_log.py` rejects mixed/unknown games.
+- **8C Rewind, Zero-Alloc Receiver & Media Diet:** `ForzaPacket` (`rewindCount`), `StintTracker` (`rewind_detected` keeping fuel/tire history), and `LatencyEstimator` (rewind before 5 s gap rule) handle rewinds without session restarts. `TelemetryReceiver` drains non-blocking via `Selector` + preallocated `ByteBuffer` and skips parsing outside F1 IDs `{0,1,2,6,7,10,13}` after hex capture. `mediaDiet` (default on) enforces 720p, 2 Mbit/s cap, video repair stripping, `NullVideoDecoderFactory`, Opus min + muted audio, level 0/1/2 ladder (15 s pre-drive fallback, 3 s pedal-echo HUD prompt), `video_kbps` in `rx_health`, Wi-Fi check & `wifi_lock` logging, >20 s late-data HUD hint, and 10 s link-health in `analyze_log.py`.
+- **8D Controller I/O:** `RumbleOutput` logs `vibratorIds.size`, device name, and `hasVibrator`; `RumbleMixer` translates trigger rumble to 20–120 ms (default 30 ms) pulses and builds one combined waveform per motor (0..255); `DriftSettings` persists body/trigger toggles, strengths, pulse width, mirror, and stick inversions (`invertLeftX/Y`, `invertRightX/Y`) applied before `PedalEngine`, steering assist, and `submitAndPump` (post-inversion `pad_lx` logged).
+- **8E Backup, Restore & Reset:** Pure-Kotlin `ProfileBackup` JSON envelope (`format: "stintpilot-backup"`, `schema: 1`) with SAF export/import (`ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`), preview + per-section Replace/Merge, 5-slot automatic backups in app storage, and confirmation-gated reset buttons, all off `drift-input` using temp-file-then-rename.

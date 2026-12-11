@@ -33,23 +33,4 @@ class PedalShapingCacheTest {
         assertEquals(0.85f, s4.brakePeakMult, 1e-5f)
     }
 
-    @Test
-    fun brakeCeilingSaveGateRetainsUpdatesSkippedDuringCooldownAndFlushesOnStop() {
-        val gate = BrakeCeilingSaveGate(minIntervalNs = 2_000_000_000L)
-
-        // First update saves immediately
-        assertTrue(gate.onTick(updated = true, nowNs = 1_000_000_000L))
-        assertFalse(gate.flushOnStop())
-
-        // Update during 2 s cooldown is deferred, not lost
-        assertFalse(gate.onTick(updated = true, nowNs = 1_500_000_000L))
-        assertFalse(gate.onTick(updated = false, nowNs = 2_900_000_000L))
-        // Once 2 s elapses, even with updated = false on this tick, deferred update saves
-        assertTrue(gate.onTick(updated = false, nowNs = 3_100_000_000L))
-
-        // Update right before stop() flushes on stop
-        assertFalse(gate.onTick(updated = true, nowNs = 3_500_000_000L))
-        assertTrue(gate.flushOnStop())
-        assertFalse(gate.flushOnStop())
-    }
 }

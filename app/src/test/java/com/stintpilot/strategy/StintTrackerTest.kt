@@ -133,4 +133,32 @@ class StintTrackerTest {
         assertTrue(SessionGuard.assistsAllowed(true, SessionGuard.NET_OFFLINE))
         assertFalse(SessionGuard.assistsAllowed(true, SessionGuard.NET_ONLINE))
     }
+
+    @Test fun rewindKeepsFuelAndTireHistoryAndMarksLapUnclean() {
+        val events = mutableListOf<String>()
+        val tr = StintTracker(GameProfiles.FORZA_MOTORSPORT)
+        tr.listener = object : StintListener {
+            override fun onLap(summary: LapSummary) {}
+            override fun onEvent(text: String) { events += text }
+        }
+        val sim = Sim(lapLen, speed, hz); sim.tracker = tr
+        sim.t.curLapS = 0f; tr.update(sim.t)
+        sim.driveLaps(3.5f, wearFn = ::wear)
+        val validFuelBefore = tr.validFuelLaps
+        val validWearBefore = tr.validWearLaps
+        assertTrue(validFuelBefore >= 2)
+        assertTrue(validWearBefore >= 2)
+
+        // Simulate rewind mid-lap 4 back to lap 3 with lower distance
+        sim.t.rewindCount = 1
+        sim.t.lapNumber = 2
+        sim.t.distance = 2.5f * lapLen
+        sim.t.curLapS = 30f
+        tr.update(sim.t)
+
+        assertTrue(events.any { it.contains("rewind_detected") })
+        assertFalse(events.any { it.contains("session restart") })
+        assertEquals(validFuelBefore, tr.validFuelLaps)
+        assertEquals(validWearBefore, tr.validWearLaps)
+    }
 }

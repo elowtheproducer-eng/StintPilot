@@ -30,7 +30,9 @@ class PacketRow(
     val queueGrowthMs: Int = 0,
     val dataAgeOk: Int = 1,
     val assistEnabled: Int = 0,
-    val brakeCap: Float = 1f
+    val brakeCap: Float = 1f,
+    val brakeTrimCause: Int = 0,
+    val throttleTrimCause: Int = 0
 )
 
 /** Immutable copy of the telemetry fields (used in tests). */
@@ -58,7 +60,7 @@ class ForzaTelemetryCopy(t: ForzaTelemetry) {
 }
 
 /**
- * Always-on session log (v2).
+ * Always-on session log (v3).
  *
  * Preallocates a fixed ring of [QUEUE] [PacketSlot]s so [logPacket] and [event] perform **zero
  * heap allocations** and **never block** on the `drift-input` thread.
@@ -87,7 +89,7 @@ class StintSessionLog(
             "fc_mode,fc_lap,fc_progress,fc_fuel_out_lap,fc_fuel_laps_left,fc_burn_pct_lap," +
             "fc_tire_cliff_lap,fc_tire_cliff_laps_left,fc_tire_wear_pct_lap,fc_limiter,fc_pit_by,fc_conf," +
             "game_time_ms,frame_id,latency_ms,queue_growth_ms,data_age_ok,assist_enabled,brake_cap," +
-            "pit_status,pit_stops,tyre_age,tyre_compound,game_fuel_laps"
+            "pit_status,pit_stops,tyre_age,tyre_compound,game_fuel_laps,brake_trim_cause,throttle_trim_cause"
     }
 
     private class PacketSlot {
@@ -119,6 +121,7 @@ class StintSessionLog(
         var gameTimeMs = 0; var frameId = 0; var latencyMs = -1; var queueGrowthMs = 0
         var dataAgeOk = 1; var assistEnabled = 0; var brakeCap = 1f
         var pitStatus = 0; var pitStops = 0; var tyreAge = 0; var tyreCompound = 0; var gameFuelLaps = 0f
+        var brakeTrimCause = 0; var throttleTrimCause = 0
     }
 
     private class EventSlot {
@@ -175,7 +178,8 @@ class StintSessionLog(
         brakeTrimmed: Int, throttleTrimmed: Int, spinDetected: Int,
         understeerDetected: Int, trailBraking: Int, steerAssistOn: Int,
         latencyMs: Int, queueGrowthMs: Int, dataAgeOk: Int,
-        assistEnabled: Int, brakeCap: Float
+        assistEnabled: Int, brakeCap: Float,
+        brakeTrimCause: Int = 0, throttleTrimCause: Int = 0
     ) {
         val idx: Int
         synchronized(lock) {
@@ -217,6 +221,7 @@ class StintSessionLog(
         s.assistEnabled = assistEnabled; s.brakeCap = brakeCap
         s.pitStatus = t.pitStatus; s.pitStops = t.pitStops
         s.tyreAge = t.tyreAgeLaps; s.tyreCompound = t.tyreCompound; s.gameFuelLaps = t.gameFuelLapsLeft
+        s.brakeTrimCause = brakeTrimCause; s.throttleTrimCause = throttleTrimCause
 
         synchronized(lock) {
             val tail = (pendingHead + pendingCount) % QUEUE
@@ -270,6 +275,7 @@ class StintSessionLog(
         s.assistEnabled = row.assistEnabled; s.brakeCap = row.brakeCap
         s.pitStatus = t.pitStatus; s.pitStops = t.pitStops
         s.tyreAge = t.tyreAge; s.tyreCompound = t.tyreCompound; s.gameFuelLaps = t.gameFuelLaps
+        s.brakeTrimCause = row.brakeTrimCause; s.throttleTrimCause = row.throttleTrimCause
 
         synchronized(lock) {
             val tail = (pendingHead + pendingCount) % QUEUE
@@ -480,6 +486,7 @@ class StintSessionLog(
             .append(',').append(s.assistEnabled).append(',').append(f(s.brakeCap))
             .append(',').append(s.pitStatus).append(',').append(s.pitStops)
             .append(',').append(s.tyreAge).append(',').append(s.tyreCompound).append(',').append(f(s.gameFuelLaps))
+            .append(',').append(s.brakeTrimCause).append(',').append(s.throttleTrimCause)
     }
 
     fun formatPacket(r: PacketRow): String {
@@ -517,6 +524,7 @@ class StintSessionLog(
             .append(',').append(r.assistEnabled).append(',').append(f(r.brakeCap))
             .append(',').append(t.pitStatus).append(',').append(t.pitStops)
             .append(',').append(t.tyreAge).append(',').append(t.tyreCompound).append(',').append(f(t.gameFuelLaps))
+            .append(',').append(r.brakeTrimCause).append(',').append(r.throttleTrimCause)
         return sb.toString()
     }
 }

@@ -47,7 +47,7 @@ private fun urgencyColor(u: Urgency): Color = when (u) {
  *  - bottom: three large mode cards, easy to hit mid-race
  */
 @Composable
-fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
+fun RaceHud(hub: StintHub, modifier: Modifier = Modifier, onRetryMediaOn: () -> Unit = {}) {
     var readout by remember {
         mutableStateOf(HudModel.readout(hub.forecast, hub.latencyMs, hub.assistsPausedLate, hub.queueGrowthMs))
     }
@@ -55,6 +55,13 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
     var banner by remember { mutableStateOf(HudModel.guardBanner(hub.guardVerdict())) }
     var confirmed by remember { mutableStateOf(hub.singlePlayerConfirmed) }
     var collapsed by remember { mutableStateOf(false) }
+    var showTrimLine by remember { mutableStateOf(false) }
+    var trimLine by remember { mutableStateOf("") }
+    var lateHint by remember { mutableStateOf<String?>(null) }
+    var mediaLine by remember { mutableStateOf<String?>(null) }
+    var wifiWarning by remember { mutableStateOf(hub.wifiWarning) }
+    var noEchoPrompt by remember { mutableStateOf(hub.mediaOffNoEchoPrompt) }
+    val hudStartMs = remember { System.currentTimeMillis() }
     var pedalOn by remember { mutableStateOf(DriftSettings.tuning.assist.pedalAssistEnabled) }
     val haptic = LocalHapticFeedback.current
 
@@ -77,6 +84,14 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
             val b = HudModel.guardBanner(hub.guardVerdict())
             if (b != banner) banner = b
             if (hub.singlePlayerConfirmed != confirmed) confirmed = hub.singlePlayerConfirmed
+            val tl = HudModel.trimLine(hub.lastTrimCause, hub.lastTrimValue, hub.lastTrimLimit)
+            if (tl != trimLine) trimLine = tl
+            val lh = HudModel.lateDataHint(paused, hub.lateDataDurationMs)
+            if (lh != lateHint) lateHint = lh
+            val ml = HudModel.mediaLevelLine(hub.activeMediaLevel, System.currentTimeMillis() - hudStartMs)
+            if (ml != mediaLine) mediaLine = ml
+            if (hub.wifiWarning != wifiWarning) wifiWarning = hub.wifiWarning
+            if (hub.mediaOffNoEchoPrompt != noEchoPrompt) noEchoPrompt = hub.mediaOffNoEchoPrompt
             delay(100)
         }
     }
@@ -86,7 +101,34 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
             HudChip(if (collapsed) "HUD +" else "HUD -", readout.headlineUrgency) { collapsed = !collapsed }
             if (!collapsed) {
                 Spacer(Modifier.height(6.dp))
-                ForecastCard(readout)
+                ForecastCard(
+                    r = readout,
+                    trimLine = if (showTrimLine) trimLine else "",
+                    lateHint = lateHint,
+                    mediaLine = mediaLine,
+                    wifiWarning = wifiWarning
+                )
+                if (noEchoPrompt) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        modifier = Modifier.clickable {
+                            hub.mediaOffNoEchoPrompt = false
+                            noEchoPrompt = false
+                            onRetryMediaOn()
+                        },
+                        color = Panel,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Amber)
+                    ) {
+                        Text(
+                            HudModel.MEDIA_OFF_NO_ECHO_PROMPT,
+                            color = Amber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -108,6 +150,7 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
                 DriftSettings.save()
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
+            TrimLineToggle(showTrimLine) { showTrimLine = it }
         }
 
         Row(
@@ -142,11 +185,29 @@ private fun HudChip(label: String, urgency: Urgency, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ForecastCard(r: HudReadout) {
+private fun ForecastCard(
+    r: HudReadout,
+    trimLine: String = "",
+    lateHint: String? = null,
+    mediaLine: String? = null,
+    wifiWarning: String? = null
+) {
     val accent = urgencyColor(r.headlineUrgency)
     Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(2.dp, accent)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(r.headline, color = accent, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            if (!lateHint.isNullOrEmpty()) {
+                Text(lateHint, color = Red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (!mediaLine.isNullOrEmpty()) {
+                Text(mediaLine, color = Dim, fontSize = 11.sp)
+            }
+            if (!wifiWarning.isNullOrEmpty()) {
+                Text(wifiWarning, color = Amber, fontSize = 11.sp)
+            }
+            if (trimLine.isNotEmpty()) {
+                Text(trimLine, color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
             if (r.hasData) {
                 ForecastRow(r.fuel)
                 ForecastRow(r.tires)
@@ -214,6 +275,21 @@ private fun ModeCardView(title: String, subtitle: String, selected: Boolean, mod
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Text(title, color = if (selected) Green else Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
             Text(subtitle, color = Dim, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun TrimLineToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    Surface(
+        modifier = Modifier.clickable { onChange(!on) },
+        color = Panel,
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Live limit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = on, onCheckedChange = onChange)
         }
     }
 }

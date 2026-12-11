@@ -66,6 +66,7 @@ class StintTracker(
     private var lastDist = 0f
     private var lastPitStops = 0
     private var lastTyreAgeLaps = 0
+    private var lastRewindCount = 0
     private var lapStartFuel = 0f
     private var lapStartWear = 0f
     private var lapStartDist = 0f
@@ -104,7 +105,7 @@ class StintTracker(
     }
 
     fun reset() {
-        seen = false; lapNum = 0; lastFuel = 0f; lastWear = 0f; lastDist = 0f; lastPitStops = 0; lastTyreAgeLaps = 0
+        seen = false; lapNum = 0; lastFuel = 0f; lastWear = 0f; lastDist = 0f; lastPitStops = 0; lastTyreAgeLaps = 0; lastRewindCount = 0
         lapStartFuel = 0f; lapStartWear = 0f; lapStartDist = 0f; fuelLapClean = false; tireLapClean = false
         knownLapLen = 0f; fuelBurn = 0f; validFuelLaps = 0
         wear0 = 0f; tireLaps = 0
@@ -136,6 +137,18 @@ class StintTracker(
             fuelLapClean = sawStart; tireLapClean = sawStart
             wear0 = wear; tireLaps = 0
             lastFuel = fuel; lastWear = wear; lastDist = dist; lastPitStops = t.pitStops; lastTyreAgeLaps = t.tyreAgeLaps
+            lastRewindCount = t.rewindCount
+        }
+
+        // Rewind handling before restart check: rebase baselines, keep fuel & tire history, mark lap not clean.
+        if (t.rewindCount != lastRewindCount) {
+            lastRewindCount = t.rewindCount
+            lapNum = t.lapNumber
+            lapStartFuel = fuel; lapStartWear = wear; lapStartDist = dist
+            fuelLapClean = false; tireLapClean = false
+            lastFuel = fuel; lastWear = wear; lastDist = dist
+            lastPitStops = t.pitStops; lastTyreAgeLaps = t.tyreAgeLaps
+            listener?.onEvent("rewind_detected count=${t.rewindCount} lap=${t.lapNumber} dist=$dist")
         }
 
         // Session restart / new race: the lap counter went backwards or the odometer reset.
@@ -151,6 +164,7 @@ class StintTracker(
             fuelLapClean = sawStart; tireLapClean = sawStart
             wear0 = wear; tireLaps = 0
             lastFuel = fuel; lastWear = wear; lastDist = dist; lastPitStops = t.pitStops; lastTyreAgeLaps = t.tyreAgeLaps
+            lastRewindCount = t.rewindCount
         }
 
         // Pit events inside a lap spoil that lap for the rate that was affected.

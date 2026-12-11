@@ -2,6 +2,8 @@ package com.stintpilot.input
 
 import android.os.Process
 import com.stintpilot.assist.AssistController
+import com.stintpilot.assist.AssistLimitTable
+import com.stintpilot.assist.TrimCause
 import com.stintpilot.assist.LatencyEstimator
 import com.stintpilot.assist.PedalEngine
 import com.stintpilot.assist.PedalShaping
@@ -60,37 +62,6 @@ internal class PedalShapingCache {
 }
 
 /**
- * Rate-limits BrakeCeiling persistence saves to at most once per [minIntervalNs] while retaining
- * any updates that arrive during the cooldown so they flush once the cooldown expires or on stop.
- */
-internal class BrakeCeilingSaveGate(private val minIntervalNs: Long = 2_000_000_000L) {
-    private var pending = false
-    private var lastSaveNs = 0L
-
-    fun reset() {
-        pending = false
-        lastSaveNs = 0L
-    }
-
-    fun onTick(updated: Boolean, nowNs: Long): Boolean {
-        if (updated) pending = true
-        if (!pending) return false
-        if (lastSaveNs == 0L || nowNs - lastSaveNs >= minIntervalNs) {
-            pending = false
-            lastSaveNs = nowNs
-            return true
-        }
-        return false
-    }
-
-    fun flushOnStop(): Boolean {
-        if (!pending) return false
-        pending = false
-        return true
-    }
-}
-
-/**
  * Dedicated high-priority input thread (`drift-input`, THREAD_PRIORITY_URGENT_AUDIO).
  * Runs a fixed-rate 125/250 Hz tick decoupled from controller event rate.
  *
@@ -115,7 +86,9 @@ class DriftInputLoop(
     private val sentState = GamepadState()
     private val sendLimiter = InputSendLimiter()
     private val shapingCache = PedalShapingCache()
-    private val brakeCeilingSaveGate = BrakeCeilingSaveGate()
+    private val defaultLimitsTable = AssistLimitTable()
+    private val trimCounts = IntArray(TrimCause.COUNT)
+    private var lastTelemetryGame = com.stintpilot.telemetry.GameKind.UNKNOWN
 
     val pedalEngine = PedalEngine()
     val latencyEstimator = LatencyEstimator()
@@ -154,6 +127,7 @@ class DriftInputLoop(
     private var lastStintTuning: Any? = null
     private var stintGuardText = ""
     private var lastPausedLate = false
+    private var lateStartNs = 0L
     private var f1ParseLoggedMask = 0
 
     fun start() {
@@ -164,11 +138,13 @@ class DriftInputLoop(
         latencyEstimator.reset()
         assistController.reset()
         stickShaper.reset()
-        brakeCeilingSaveGate.reset()
+        trimCounts.fill(0)
+        lastTelemetryGame = com.stintpilot.telemetry.GameKind.UNKNOWN
         wasSteerAssistOn = false
         lastStintSeq = -1L
         lastLatencySeq = -1L
         lastPausedLate = false
+        lateStartNs = 0L
         f1ParseLoggedMask = 0
         val t = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -183,9 +159,6 @@ class DriftInputLoop(
         thread?.let { LockSupport.unpark(it) }
         thread?.join(250L)
         thread = null
-        if (brakeCeilingSaveGate.flushOnStop()) {
-            onProfileStoreUpdated?.invoke()
-        }
     }
 
     private fun runLoop() {
@@ -217,9 +190,13 @@ class DriftInputLoop(
             healthTicks++
 
             val tuning = DriftSettings.tuning
+            val inLx = StickInverter.apply(physicalPad.lx, tuning.invertLeftX)
+            val inLy = StickInverter.apply(physicalPad.ly, tuning.invertLeftY)
+            val inRx = StickInverter.apply(physicalPad.rx, tuning.invertRightX)
+            val inRy = StickInverter.apply(physicalPad.ry, tuning.invertRightY)
             val rawSteerX = when (tuning.steeringStick) {
-                SteeringStick.LEFT_X -> physicalPad.lx
-                SteeringStick.RIGHT_X -> physicalPad.rx
+                SteeringStick.LEFT_X -> inLx
+                SteeringStick.RIGHT_X -> inRx
             }
             val latestTelemetry = telemetryReceiver?.latest
             val activeMode = stintHub.mode
@@ -236,6 +213,18 @@ class DriftInputLoop(
             val calBrake = (physicalPad.lt / assistCfg.brakeInputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             val calThrottle = (physicalPad.rt / assistCfg.throttleInputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             val assistEnabled = spAllowed && assistCfg.pedalAssistEnabled
+            if (latestTelemetry != null && latestTelemetry.game != com.stintpilot.telemetry.GameKind.UNKNOWN &&
+                latestTelemetry.game != lastTelemetryGame
+            ) {
+                if (lastTelemetryGame != com.stintpilot.telemetry.GameKind.UNKNOWN) {
+                    pedalEngine.reset()
+                    latencyEstimator.reset()
+                    assistController.reset()
+                    stickShaper.reset()
+                    trimCounts.fill(0)
+                }
+                lastTelemetryGame = latestTelemetry.game
+            }
 
             pedalEngine.tick(
                 rawBrake = calBrake,
@@ -252,10 +241,8 @@ class DriftInputLoop(
                 category = assistCfg.carCategory,
                 dataAgeOk = latencyEstimator.dataAgeOk,
                 latencyMs = latencyEstimator.latencyMs,
-                nowNs = nowNs,
-                latencyEstimator = latencyEstimator,
-                brakeCeiling = profileStore?.brakeCeiling,
-                queueGrowthMs = latencyEstimator.queueGrowthMs
+                queueGrowthMs = latencyEstimator.queueGrowthMs,
+                limitsTable = profileStore?.assistLimits ?: defaultLimitsTable
             )
             stintHub.activeCarCategory = com.stintpilot.assist.CarCategory.resolve(
                 assistCfg.carCategory,
@@ -292,10 +279,10 @@ class DriftInputLoop(
             mergedState.buttons = physicalPad.buttonMask
             mergedState.lt = outBrake
             mergedState.rt = outThrottle
-            mergedState.lx = if (tuning.steeringStick == SteeringStick.LEFT_X) outSteerX else physicalPad.lx
-            mergedState.ly = physicalPad.ly
-            mergedState.rx = if (tuning.steeringStick == SteeringStick.RIGHT_X) outSteerX else physicalPad.rx
-            mergedState.ry = physicalPad.ry
+            mergedState.lx = if (tuning.steeringStick == SteeringStick.LEFT_X) outSteerX else inLx
+            mergedState.ly = inLy
+            mergedState.rx = if (tuning.steeringStick == SteeringStick.RIGHT_X) outSteerX else inRx
+            mergedState.ry = inRy
 
             var sentToXbox = 0
             val ch = inputChannelProvider()
@@ -328,9 +315,21 @@ class DriftInputLoop(
             }
 
             val pausedLate = !latencyEstimator.dataAgeOk
+            if (pausedLate) {
+                if (lateStartNs == 0L) lateStartNs = nowNs
+                stintHub.lateDataDurationMs = (nowNs - lateStartNs) / 1_000_000L
+            } else {
+                lateStartNs = 0L
+                stintHub.lateDataDurationMs = 0L
+            }
             stintHub.latencyMs = latencyEstimator.latencyMs
             stintHub.queueGrowthMs = latencyEstimator.queueGrowthMs
             stintHub.assistsPausedLate = pausedLate
+            stintHub.lastTrimCause = pedalEngine.lastTrimCause
+            stintHub.lastTrimValue = pedalEngine.lastTrimValue
+            stintHub.lastTrimLimit = pedalEngine.lastTrimLimit
+            if (pedalEngine.brakeTrimCause in 1 until TrimCause.COUNT) trimCounts[pedalEngine.brakeTrimCause]++
+            if (pedalEngine.throttleTrimCause in 1 until TrimCause.COUNT) trimCounts[pedalEngine.throttleTrimCause]++
 
             var stintPacket: ForzaTelemetry? = null
             if (stintHub.profileReloadRequested) {
@@ -375,10 +374,6 @@ class DriftInputLoop(
             stintHub.publishIfDue(stintTracker, nowNs, profileStore)
 
             val log = stintLog
-            if (brakeCeilingSaveGate.onTick(pedalEngine.brakeCeilingUpdated, nowNs)) {
-                log?.event("brake_ceiling_update game=${stintHub.activeGameKind} cat=${pedalEngine.activeCategory.name} cap=${pedalEngine.currentBrakeCap}")
-                onProfileStoreUpdated?.invoke()
-            }
 
             if (log != null) {
                 if (pausedLate != lastPausedLate) {
@@ -407,6 +402,14 @@ class DriftInputLoop(
                 }
                 if (nowNs - healthWindowStartNs >= 1_000_000_000L) {
                     log.event("input_health ticks=$healthTicks sends=$healthSends max_gap_ms=${healthMaxGapNs / 1_000_000L}")
+                    val trimSummary = buildString(160) {
+                        append("trim_summary")
+                        for (c in 1 until TrimCause.COUNT) {
+                            append(' ').append(TrimCause.codeName(c)).append('=').append(trimCounts[c])
+                        }
+                    }
+                    log.event(trimSummary)
+                    trimCounts.fill(0)
                     val rx = telemetryReceiver
                     if (rx != null) {
                         val bcastLabel = when (rx.lastSenderBroadcast) {
@@ -417,7 +420,7 @@ class DriftInputLoop(
                         log.event(
                             "rx_health pps=${rx.packetsPerSec} max_drain=${rx.maxDrain} " +
                                 "sender=${rx.lastExternalSender.ifEmpty { "none" }} " +
-                                "broadcast=$bcastLabel"
+                                "broadcast=$bcastLabel video_kbps=${stintHub.videoKbps.coerceAtLeast(0)}"
                         )
                     }
                     healthWindowStartNs = nowNs
@@ -433,7 +436,7 @@ class DriftInputLoop(
                     monoMs = nowNs / 1_000_000L,
                     seq = stintPacket.seq,
                     t = stintPacket,
-                    padLx = physicalPad.lx,
+                    padLx = inLx,
                     padLt = physicalPad.lt,
                     padRt = physicalPad.rt,
                     buttons = mergedState.buttons,
@@ -453,7 +456,9 @@ class DriftInputLoop(
                     queueGrowthMs = latencyEstimator.queueGrowthMs,
                     dataAgeOk = if (latencyEstimator.dataAgeOk) 1 else 0,
                     assistEnabled = if (assistEnabled) 1 else 0,
-                    brakeCap = pedalEngine.currentBrakeCap
+                    brakeCap = pedalEngine.currentBrakeCap,
+                    brakeTrimCause = pedalEngine.brakeTrimCause,
+                    throttleTrimCause = pedalEngine.throttleTrimCause
                 )
             }
         }

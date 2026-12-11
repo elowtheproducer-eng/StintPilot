@@ -1,19 +1,43 @@
 #!/usr/bin/env python3
-"""StintPilot session log analyser & tuner (supports log_version=1 and log_version=2).
+"""StintPilot session log analyser & tuner (supports log_version=1, 2, and 3).
 
 Usage:
-    python tools/analyze_log.py stintpilot_packets_XXXX.csv [stintpilot_events_XXXX.log]
+    python tools/analyze_log.py stintpilot_packets_XXXX.csv [stintpilot_events_XXXX.log] [--laps START-END]
 
 Reads the always-on session logs from Downloads/StintPilot/ and prints:
-- Latency & data-age gate summary (warns and skips assist on/off comparison if >10% of session >150 ms)
-- Session summary (duration, game, Xbox send rate, event log highlights)
-- Per-lap table: lap time, % throttle trimmed, % brake capped, lock %, fuel used, wear delta, assist on/off
-- Assist ON vs OFF comparison (when latency is healthy and both states appear)
-- Strategy mode breakdown, pedal & slip diagnostics, and suggested GameProfile overrides
+- Game identity validation (rejects mixed or unknown game logs)
+- Latency & data-age gate summary
+- 10s Link Health table (rows/s, p99 gap, clock offset growth, echo lag, data_age_ok, rewinds)
+- Session summary & event highlights
+- Per-lap table including per-trim-cause % (v3)
+- Assist ON vs OFF comparison, Strategy mode breakdown, Pedal & Slip diagnostics
+- Limit suggestions (printed only, never applied; requires >= 500 qualifying rows)
 """
+import argparse
 import sys
 import numpy as np
 import pandas as pd
+
+GAME_NAMES = {
+    0: "UNKNOWN",
+    1: "FORZA_HORIZON",
+    2: "FORZA_MOTORSPORT",
+    3: "F1",
+    4: "DIRT",
+}
+
+TRIM_CAUSES = {
+    0: "NONE",
+    1: "BRK_MAX",
+    2: "BRK_LOCK",
+    3: "BRK_SPIN",
+    4: "BRK_UNDER",
+    5: "THR_WS",
+    6: "THR_LAT",
+    7: "THR_SPIN",
+    8: "THR_UNDER",
+    9: "LATE_DATA",
+}
 
 
 def parse_events(path: str):
@@ -36,25 +60,89 @@ def assign_laps(df: pd.DataFrame) -> pd.Series:
     return df["lap"].astype(int) if "lap" in df.columns else pd.Series(1, index=df.index)
 
 
+def print_link_health(d: pd.DataFrame):
+    print("\n== Link Health (10s windows) ==")
+    if "mono_ms" not in d.columns or len(d) < 2:
+        print("  Insufficient data for link health.")
+        return
+    t0 = float(d["mono_ms"].iloc[0])
+    w_sec = ((d["mono_ms"] - t0) // 10000).astype(int)
+    has_gt = "game_time_ms" in d.columns and "wall_ms" in d.columns
+    first_healthy_rps = None
+    print("  Win(s)   Rows/s  p99Gap(ms)  OffsetChg(ms)  EchoMed(ms)  AgeOK%  Flags")
+    for w, grp in d.groupby(w_sec, sort=True):
+        if len(grp) < 2:
+            continue
+        span_s = max(0.1, float(grp["mono_ms"].iloc[-1] - grp["mono_ms"].iloc[0]) / 1000.0)
+        rps = len(grp) / span_s
+        gaps = grp["mono_ms"].diff().dropna()
+        p99_gap = float(gaps.quantile(0.99)) if len(gaps) > 0 else 0.0
+
+        rewind_in_win = False
+        offset_chg = 0.0
+        if has_gt:
+            gt = grp["game_time_ms"].astype(float)
+            gt_diff = gt.diff().fillna(0.0)
+            if (gt_diff < -1000.0).any():
+                rewind_in_win = True
+            else:
+                valid_gt = grp[gt > 0]
+                if len(valid_gt) >= 2:
+                    offsets = valid_gt["wall_ms"].astype(float) - valid_gt["game_time_ms"].astype(float)
+                    offset_chg = float(offsets.iloc[-1] - offsets.iloc[0])
+
+        echo_med = -1.0
+        if "latency_ms" in grp.columns:
+            known = grp[grp["latency_ms"] >= 0]["latency_ms"]
+            if len(known) > 0:
+                echo_med = float(known.median())
+
+        age_ok_pct = 100.0 * float(grp["data_age_ok"].mean()) if "data_age_ok" in grp.columns else 100.0
+        if first_healthy_rps is None and age_ok_pct >= 90.0:
+            first_healthy_rps = rps
+
+        flags = []
+        if rewind_in_win:
+            flags.append("REWIND")
+        if first_healthy_rps is not None and rps < 0.75 * first_healthy_rps:
+            flags.append("RPS_DROP>25%")
+        if not rewind_in_win and offset_chg > 500.0:
+            flags.append("OFFSET_GROW>500ms")
+
+        echo_str = f"{echo_med:10.0f}" if echo_med >= 0 else "         -"
+        off_str = "       REWIND" if rewind_in_win else f"{offset_chg:13.0f}"
+        print(f"  {int(w)*10:4d}s  {rps:7.1f}  {p99_gap:10.1f}  {off_str}  {echo_str}  {age_ok_pct:5.1f}%  {','.join(flags)}")
+
+
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python tools/analyze_log.py stintpilot_packets_XXXX.csv [stintpilot_events_XXXX.log]")
-        sys.exit(1)
+    parser = argparse.ArgumentParser(description="StintPilot session log analyser")
+    parser.add_argument("packet_csv", help="Path to stintpilot_packets_*.csv")
+    parser.add_argument("events_log", nargs="?", default=None, help="Optional path to stintpilot_events_*.log")
+    parser.add_argument("--laps", default=None, help="Optional lap range START-END for limit suggestions")
+    args = parser.parse_args()
 
-    pkt_path = sys.argv[1]
-    ev_path = sys.argv[2] if len(sys.argv) > 2 else None
-
-    d = pd.read_csv(pkt_path)
+    d = pd.read_csv(args.packet_csv)
     if len(d) == 0:
         print("Empty packet log.")
         return
+
+    # ---- 0. Game Identity Validation (Section 8B) ----
+    if "game" not in d.columns:
+        print("ERROR: Missing 'game' column in packet log. Rejecting analysis.")
+        sys.exit(2)
+    games = sorted(d["game"].dropna().astype(int).unique().tolist())
+    if len(games) != 1 or games[0] not in (1, 2, 3, 4):
+        print(f"ERROR: Mixed or unknown game IDs in log: {games}. Each log must contain exactly one known game.")
+        sys.exit(2)
+    game_id = games[0]
+    game_name = GAME_NAMES.get(game_id, f"GAME_{game_id}")
 
     d["t_s"] = (d["mono_ms"] - d["mono_ms"].iloc[0]) / 1000.0
     dur = float(d["t_s"].iloc[-1])
     active = d[d["race_on"] == 1].copy()
 
-    # ---- 1. Latency & Data Age Report (always first) ----
-    print("== Telemetry Latency & Data Age ==")
+    # ---- 1. Latency & Data Age Report ----
+    print(f"== Telemetry Latency & Data Age ({game_name}) ==")
     late_session = False
     if "latency_ms" in d.columns:
         known = d[d["latency_ms"] >= 0]
@@ -76,20 +164,21 @@ def main():
     else:
         print("  Latency columns not present (log_version=1).")
 
+    print_link_health(d)
+
     # ---- 2. Session Summary ----
     sent_pct = 100.0 * d["sent_to_xbox"].mean() if "sent_to_xbox" in d.columns else 0.0
-    games = d["game"].unique().tolist()
     print("\n== Session Summary ==")
     print(f"  Rows: {len(d)}  Active (race_on=1): {len(active)}  Duration: {dur:.1f}s ({dur/60:.1f} min)")
-    print(f"  Game IDs: {games}  Packet-sent ticks (sent_to_xbox): {sent_pct:.1f}%")
+    print(f"  Game: {game_name} ({game_id})  Packet-sent ticks (sent_to_xbox): {sent_pct:.1f}%")
 
-    if ev_path:
-        ev_lines = parse_events(ev_path)
+    if args.events_log:
+        ev_lines = parse_events(args.events_log)
         print(f"\n== Events ({len(ev_lines)} lines) ==")
         interesting = (
             "lap_done", "mode=", "learned_mult", "refuel", "new tires", "log closing",
-            "session_guard", "latency_state", "f1_parse_check", "brake_ceiling_update",
-            "input_health", "rx_health"
+            "session_guard", "latency_state", "f1_parse_check", "trim_summary",
+            "rewind_detected", "input_health", "rx_health", "wifi_lock"
         )
         for line in ev_lines:
             if any(k in line for k in interesting):
@@ -112,8 +201,14 @@ def main():
     else:
         active["is_brake_capped"] = False
 
+    has_causes = "brake_trim_cause" in active.columns and "throttle_trim_cause" in active.columns
+
     print("\n== Per-Lap Summary ==")
-    print("  Lap   Time(s)  ThrTrim%  BrkCap%   Lock%  FuelUsed%  WearDelta  Assist")
+    hdr = "  Lap   Time(s)  ThrTrim%  BrkCap%   Lock%  FuelUsed%  WearDelta  Assist"
+    if has_causes:
+        hdr += "  BrkMax% BrkLock% ThrWS% ThrLat% ThrSpin% Late%"
+    print(hdr)
+
     fuel_burns = []
     wear_deltas = []
     for lap, sub in active.groupby("lap_key", sort=True):
@@ -136,12 +231,23 @@ def main():
             assist_str = "ON" if a_mean > 0.9 else ("OFF" if a_mean < 0.1 else "MIX")
         else:
             assist_str = "-"
-        print(
+        line = (
             f"  {int(lap):3d}   {lap_time:7.1f}  {thr_trim_pct:7.1f}%  {brk_cap_pct:6.1f}%  {lock_pct:5.1f}%  "
-            f"{f_burn:8.2f}%  {w_delta:9.3f}  {assist_str}"
+            f"{f_burn:8.2f}%  {w_delta:9.3f}  {assist_str:6s}"
         )
+        if has_causes:
+            bc = sub["brake_trim_cause"]
+            tc = sub["throttle_trim_cause"]
+            b_max = 100.0 * float((bc == 1).mean())
+            b_lock = 100.0 * float((bc == 2).mean())
+            t_ws = 100.0 * float((tc == 5).mean())
+            t_lat = 100.0 * float((tc == 6).mean())
+            t_spin = 100.0 * float((tc == 7).mean())
+            late_c = 100.0 * float(((bc == 9) | (tc == 9)).mean())
+            line += f"  {b_max:6.1f}% {b_lock:7.1f}% {t_ws:5.1f}% {t_lat:6.1f}% {t_spin:7.1f}% {late_c:4.1f}%"
+        print(line)
 
-    # ---- 4. Assist ON vs OFF Comparison (skipped if latency > 150ms for >10% of session) ----
+    # ---- 4. Assist ON vs OFF Comparison ----
     if not late_session and "assist_enabled" in active.columns and active["assist_enabled"].nunique() > 1:
         print("\n== Assist ON vs OFF Comparison ==")
         for state, grp in active.groupby("assist_enabled"):
@@ -177,7 +283,42 @@ def main():
         if len(throttle) > 0:
             print(f"  Avg throttle while on gas: pad_rt={throttle['pad_rt'].mean():.3f}  game_accel={throttle['game_accel'].mean()/255:.3f}")
 
-    # ---- 7. Tuning suggestions ----
+    # ---- 7. Limit suggestions (printed only, never applied) ----
+    print("\n== Limit suggestions ==")
+    req_cols = {"game_accel", "game_brake", "speed_ms", "vx", "vz", "ratio_rl", "ratio_rr", "throttle_trimmed", "assist_enabled"}
+    if req_cols.issubset(set(active.columns)):
+        s_df = active.copy()
+        if args.laps and "-" in args.laps:
+            lo_s, hi_s = args.laps.split("-", 1)
+            s_df = s_df[(s_df["lap_key"] >= int(lo_s)) & (s_df["lap_key"] <= int(hi_s))]
+        beta = np.abs(np.arctan2(s_df["vx"], s_df["vz"]))
+        if "data_age_ok" in s_df.columns and "latency_ms" in s_df.columns and "queue_growth_ms" in s_df.columns:
+            eff_late = np.maximum(s_df["latency_ms"], s_df["queue_growth_ms"])
+            age_cond = (s_df["data_age_ok"] == 1) | (eff_late > 400)
+        else:
+            age_cond = True
+        filt = (
+            (s_df["game_accel"] / 255.0 > 0.5)
+            & (s_df["game_brake"] / 255.0 < 0.05)
+            & (s_df["speed_ms"] > 10.0)
+            & (beta < 0.10)
+            & (s_df["throttle_trimmed"] == 0)
+            & age_cond
+            & (s_df["assist_enabled"] == 1)
+        )
+        qual = s_df[filt]
+        print("  Filter: game_accel>0.5, game_brake<0.05, speed>10, |beta|<0.10, throttle_trimmed=0, fresh_or_passthrough(>400ms), assist_enabled=1")
+        print(f"  Qualifying rows: {len(qual)}")
+        if len(qual) < 500:
+            print("  Refused: fewer than 500 qualifying rows.")
+        else:
+            rear_s = qual[["ratio_rl", "ratio_rr"]].max(axis=1)
+            p99_ws = float(rear_s.quantile(0.99))
+            print(f"  Suggested wheelspinSlipThreshold (p99 rear slip): {p99_ws:.3f}")
+    else:
+        print("  Skipped: required columns missing.")
+
+    # ---- 8. Profile Tuning ----
     print("\n== Suggested Profile Tuning ==")
     if fuel_burns:
         med_burn_frac = float(np.median(fuel_burns)) / 100.0

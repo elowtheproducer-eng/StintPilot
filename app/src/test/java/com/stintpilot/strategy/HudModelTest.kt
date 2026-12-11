@@ -156,4 +156,30 @@ class HudModelTest {
         val highQueue = HudModel.udpSetupSummary("192.168.1.42:20777", isBroadcast = null, pps = 60, latencyMs = 45, queueGrowthMs = 151)
         assertEquals("Turn off UDP Broadcast Mode in game and send to this phone's IP", highQueue.broadcastHint)
     }
+
+    @Test
+    fun lateDataHintAppearsOnlyAfterTwentySecondsPaused() {
+        assertEquals(null, HudModel.lateDataHint(assistsPausedLate = false, lateDurationMs = 25_000L))
+        assertEquals(null, HudModel.lateDataHint(assistsPausedLate = true, lateDurationMs = 20_000L))
+        assertEquals(
+            HudModel.LATE_DATA_TOGGLE_HINT,
+            HudModel.lateDataHint(assistsPausedLate = true, lateDurationMs = 20_001L)
+        )
+    }
+
+    @Test
+    fun mediaLevelShownForFirstMinuteOnly() {
+        assertEquals("Media: OFF (L0)", HudModel.mediaLevelLine(0, 0L))
+        assertEquals("Media: DIET (L1)", HudModel.mediaLevelLine(1, 60_000L))
+        assertEquals(null, HudModel.mediaLevelLine(1, 60_001L))
+        assertEquals(null, HudModel.mediaLevelLine(-1, 5_000L))
+    }
+
+    @Test
+    fun wifiSetupWarningFlags24GhzWeakRssiOrSlowLink() {
+        assertEquals(null, HudModel.wifiSetupWarning(freqMhz = 5180, rssiDbm = -55, linkSpeedMbps = 866))
+        assertTrue(HudModel.wifiSetupWarning(freqMhz = 2437, rssiDbm = -55, linkSpeedMbps = 200)!!.contains("2.4 GHz"))
+        assertTrue(HudModel.wifiSetupWarning(freqMhz = 5180, rssiDbm = -72, linkSpeedMbps = 200)!!.contains("-72 dBm"))
+        assertTrue(HudModel.wifiSetupWarning(freqMhz = 5180, rssiDbm = -55, linkSpeedMbps = 120)!!.contains("120 Mbps"))
+    }
 }

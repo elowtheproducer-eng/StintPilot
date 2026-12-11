@@ -179,12 +179,18 @@ class TelemetryReceiverTest {
         val gameMotion = f1Motion2025(vz = 55f)
         val selfMotion = f1Motion2025(vz = 99f)
 
-        rx.processBatch(
-            packets = listOf(
-                DrainedPacket(gameMotion, gameMotion.size, InetAddress.getByName("192.168.1.50"), 20777),
-                DrainedPacket(selfMotion, selfMotion.size, InetAddress.getByName("127.0.0.1"), 54321)
-            ),
+        rx.injectBatchForTest(
+            packets = listOf(gameMotion to gameMotion.size),
             localPort = 20777,
+            senderHost = "192.168.1.50",
+            senderPort = 20777,
+            nowNs = clock
+        )
+        rx.injectBatchForTest(
+            packets = listOf(selfMotion to selfMotion.size),
+            localPort = 20777,
+            senderHost = "127.0.0.1",
+            senderPort = 54321,
             nowNs = clock
         )
 

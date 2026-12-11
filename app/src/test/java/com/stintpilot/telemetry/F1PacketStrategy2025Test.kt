@@ -352,4 +352,67 @@ class F1PacketStrategy2025Test {
         assertEquals(3, laps.size)
         assertTrue(laps.all { it.distanceM > 0f && it.counted })
     }
+
+    private fun f1SessionPacket(sessionUid: Long, sessionTimeS: Float, frameId: Int): ByteArray {
+        val b = ByteBuffer.allocate(753).order(ByteOrder.LITTLE_ENDIAN)
+        f1Header(b, 1, sessionUid = sessionUid, sessionTimeS = sessionTimeS, frameId = frameId)
+        return b.array()
+    }
+
+    private fun f1LapPacketAt(
+        sessionUid: Long,
+        sessionTimeS: Float,
+        frameId: Int,
+        lap: Int,
+        distM: Float,
+        curLapS: Float
+    ): ByteArray {
+        val b = ByteBuffer.allocate(1285).order(ByteOrder.LITTLE_ENDIAN)
+        f1Header(b, 2, sessionUid = sessionUid, sessionTimeS = sessionTimeS, frameId = frameId, playerIdx = 0)
+        val base = 29
+        b.putInt(base + 0, 85_000)
+        b.putInt(base + 4, (curLapS * 1000f).toInt())
+        b.putFloat(base + 24, distM)
+        b.put(base + 32, 5.toByte())
+        b.put(base + 33, lap.toByte())
+        return b.array()
+    }
+
+    @Test
+    fun f1RewindDetectionMatchesRecordedRewindsAndRejectsOutOfOrderLowerLap() {
+        val t = ForzaTelemetry()
+        val uid = 99887766L
+
+        // Rewind 1: 100.584 -> 85.983 (first post-rewind packet is non-lap session packet)
+        assertTrue(ForzaPacket.parse(f1LapPacketAt(uid, 100.584f, 6474, lap = 2, distM = 5728.7f, curLapS = 20.982f), 1285, t))
+        assertEquals(0, t.rewindCount)
+        assertTrue(ForzaPacket.parse(f1SessionPacket(uid, 85.983f, 5591), 753, t))
+        assertEquals(1, t.rewindCount)
+        assertTrue(ForzaPacket.parse(f1LapPacketAt(uid, 86.000f, 5592, lap = 2, distM = 4778.7f, curLapS = 6.361f), 1285, t))
+        assertEquals(2, t.lapNumber)
+
+        // Rewind 2: 88.725 -> 85.983
+        assertTrue(ForzaPacket.parse(f1LapPacketAt(uid, 88.725f, 5755, lap = 2, distM = 4867.7f, curLapS = 9.144f), 1285, t))
+        assertTrue(ForzaPacket.parse(f1SessionPacket(uid, 85.983f, 5586), 753, t))
+        assertEquals(2, t.rewindCount)
+        assertTrue(ForzaPacket.parse(f1LapPacketAt(uid, 86.000f, 5587, lap = 2, distM = 4778.7f, curLapS = 6.361f), 1285, t))
+
+        // Normal -17 ms out-of-order packet with lower lap is NOT a rewind and MUST be rejected
+        assertTrue(ForzaPacket.parse(f1LapPacketAt(uid, 297.086f, 18453, lap = 5, distM = 17555.3f, curLapS = 3.149f), 1285, t))
+        assertFalse(ForzaPacket.parse(f1LapPacketAt(uid, 297.069f, 18452, lap = 4, distM = 17099.5f, curLapS = 66.225f), 1285, t))
+        assertEquals(2, t.rewindCount)
+        assertEquals(5, t.lapNumber)
+
+        // Rewind 3: 297.086 -> 291.150, lap 5 -> 4
+        assertTrue(ForzaPacket.parse(f1SessionPacket(uid, 291.150f, 18093), 753, t))
+        assertEquals(3, t.rewindCount)
+        assertTrue(ForzaPacket.parse(f1LapPacketAt(uid, 291.167f, 18094, lap = 4, distM = 17099.5f, curLapS = 66.225f), 1285, t))
+        assertEquals(4, t.lapNumber)
+        assertEquals(0, t.f1ParseIssueMask and 4)
+
+        // New sessionUID resets rewindCount
+        val uid2 = 11223344L
+        assertTrue(ForzaPacket.parse(f1LapPacketAt(uid2, 10.0f, 100, lap = 1, distM = 500f, curLapS = 10f), 1285, t))
+        assertEquals(0, t.rewindCount)
+    }
 }

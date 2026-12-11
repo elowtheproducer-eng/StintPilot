@@ -5,7 +5,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Measures end-to-end telemetry latency and queue growth (Section 7A).
+ * Measures end-to-end telemetry latency and queue growth (Sections 7A, 8C).
  *
  * Pure Kotlin, zero Android imports, fixed-size arrays only (zero allocation on tick/packet).
  *
@@ -17,11 +17,11 @@ import kotlin.math.min
  *    sweeps rate-limited to [SWEEP_INTERVAL_NS]) so the input thread stays bounded.
  * 2. Clock drift / queue growth: tracks `(arrivalMs - gameMs)` against its minimum, resetting on
  *    packet breaks (>5 s), `raceOn == 0`, or stalled `gameTimeMs` (>250 ms), and absorbing slow
- *    clock drift (< 0.5 ms/s) without hiding real queue growth.
+ *    clock drift (< 0.5 ms/s) without hiding real queue growth. Rewinds (game time jumping back
+ *    > 1 s) are detected before the 5 s gap rule and re-anchored on the first post-rewind echo.
  */
 class LatencyEstimator {
     companion object {
-        const val SENT_RING_SIZE = 750 // ~3 s at 250 Hz for sentBrakeAt()
         const val BIN_MS = 20L
         const val BIN_NS = BIN_MS * 1_000_000L
         const val MAX_LAG_BINS = 400 // 8000 ms
@@ -39,13 +39,6 @@ class LatencyEstimator {
         const val LATE_LOW_MS = 100
         const val RECOVERY_HOLD_NS = 2_000_000_000L // 2 s under LATE_LOW_MS to unpause
     }
-
-    // High-res sent pedal ring for sentBrakeAt()
-    private val sentMonoNs = LongArray(SENT_RING_SIZE)
-    private val sentLt = FloatArray(SENT_RING_SIZE)
-    private val sentRt = FloatArray(SENT_RING_SIZE)
-    private var sentHead = 0
-    private var sentCount = 0
 
     // 20 ms resolution sent history
     private val sentBinId = LongArray(SENT_BINS) { -1L }
@@ -92,6 +85,7 @@ class LatencyEstimator {
     private var lastGameTimeAdvanceNs = 0L
     private var lastDriftAdjustNs = 0L
     private var driftAccumNs = 0L
+    private var clockTrusted = true
 
     // Hysteresis state for dataAgeOk
     private var paused = false
@@ -104,9 +98,6 @@ class LatencyEstimator {
     @JvmField var lastSearchOps: Int = 0
 
     fun reset() {
-        sentHead = 0
-        sentCount = 0
-
         sentBinId.fill(-1L)
         hasLastSentBin = false
         lastSentBin = 0L
@@ -119,6 +110,7 @@ class LatencyEstimator {
         matchCount = 0
 
         resetClockGap()
+        clockTrusted = true
         lastArrivalNs = 0L
 
         paused = false
@@ -168,12 +160,6 @@ class LatencyEstimator {
 
     /** Records one sent pedal state on the input thread. Zero allocation. */
     fun recordSent(monoNs: Long, outLt: Float, outRt: Float) {
-        sentMonoNs[sentHead] = monoNs
-        sentLt[sentHead] = outLt
-        sentRt[sentHead] = outRt
-        sentHead = (sentHead + 1) % SENT_RING_SIZE
-        if (sentCount < SENT_RING_SIZE) sentCount++
-
         val b = monoNs / BIN_NS
         if (!hasLastSentBin) {
             for (k in (b - 10) until b) {
@@ -211,26 +197,6 @@ class LatencyEstimator {
         prevSentRt = outRt
     }
 
-    /**
-     * Looks up the sent brake value closest to [targetNs] (used by BrakeCeiling at `now - latencyMs`).
-     * Returns [fallback] if no samples are in the ring.
-     */
-    fun sentBrakeAt(targetNs: Long, fallback: Float = 0f): Float {
-        if (sentCount == 0) return fallback
-        var bestIdx = -1
-        var bestDiff = Long.MAX_VALUE
-        val start = if (sentCount < SENT_RING_SIZE) 0 else sentHead
-        for (i in 0 until sentCount) {
-            val idx = (start + i) % SENT_RING_SIZE
-            val diff = abs(sentMonoNs[idx] - targetNs)
-            if (diff < bestDiff) {
-                bestDiff = diff
-                bestIdx = idx
-            }
-        }
-        return if (bestIdx >= 0) sentLt[bestIdx] else fallback
-    }
-
     /** Updates echo history & clock growth from a newly arrived telemetry packet. Zero allocation. */
     fun onPacket(
         arrivalNs: Long,
@@ -240,13 +206,31 @@ class LatencyEstimator {
         raceOn: Int = 1
     ) {
         val b = arrivalNs / BIN_NS
-        val staleGap = lastArrivalNs != 0L && arrivalNs - lastArrivalNs > PACKET_BREAK_NS
-        if (raceOn == 0 || staleGap) {
+        val isRewind = raceOn != 0 && gameTimeMs > 0 && lastGameTimeMs > 0 && gameTimeMs < lastGameTimeMs - 1000
+        if (isRewind) {
+            // Rewind handled before the 5 s gap rule: keep latencyMs and paused state,
+            // clear echo history & lastLagBins, and mark clock untrusted until next echo.
             clearEchoHistory()
-            resetClockGap()
+            lastLagBins = -1
             sentValidFromBin = b
+            clockTrusted = false
+            hasMinClockGap = false
+            driftAccumNs = 0L
+            lastGameTimeAdvanceNs = arrivalNs
+            lastDriftAdjustNs = arrivalNs
+            lastGameTimeMs = gameTimeMs
             prevEchoLt = gameBrakeNorm
             prevEchoRt = gameAccelNorm
+        } else {
+            val staleGap = lastArrivalNs != 0L && arrivalNs - lastArrivalNs > PACKET_BREAK_NS
+            if (raceOn == 0 || staleGap) {
+                clearEchoHistory()
+                resetClockGap()
+                clockTrusted = true
+                sentValidFromBin = b
+                prevEchoLt = gameBrakeNorm
+                prevEchoRt = gameAccelNorm
+            }
         }
         lastArrivalNs = arrivalNs
 
@@ -297,18 +281,20 @@ class LatencyEstimator {
             searchPending = true
         }
 
-        // Clock gap tracking (only when gameTimeMs is positive and advancing)
-        if (gameTimeMs > 0) {
-            if (hasMinClockGap && gameTimeMs < lastGameTimeMs - 1000) {
-                resetClockGap()
-                lastGameTimeAdvanceNs = arrivalNs
-                lastDriftAdjustNs = arrivalNs
+        // Clock gap tracking (only when gameTimeMs is positive and clock is trusted)
+        if (!isRewind && gameTimeMs > 0) {
+            if (!clockTrusted) {
+                if (gameTimeMs > lastGameTimeMs) {
+                    lastGameTimeAdvanceNs = arrivalNs
+                    lastGameTimeMs = gameTimeMs
+                }
             } else if (hasMinClockGap && gameTimeMs <= lastGameTimeMs) {
                 if (lastGameTimeAdvanceNs != 0L && arrivalNs - lastGameTimeAdvanceNs > GAME_PAUSE_HOLD_NS) {
                     hasMinClockGap = false
                     queueGrowthMs = 0
                     driftAccumNs = 0L
                 }
+                lastGameTimeMs = gameTimeMs
             } else {
                 lastGameTimeAdvanceNs = arrivalNs
                 val arrivalMs = arrivalNs / 1_000_000L
@@ -333,8 +319,8 @@ class LatencyEstimator {
                     lastDriftAdjustNs = arrivalNs
                     queueGrowthMs = (gapMs - minClockGapMs).coerceAtLeast(0L).toInt()
                 }
+                lastGameTimeMs = gameTimeMs
             }
-            lastGameTimeMs = gameTimeMs
         }
 
         updateDataAge(arrivalNs)
@@ -469,9 +455,20 @@ class LatencyEstimator {
         }
 
         lastLagBins = chosen
-        latencyMs = (chosen * BIN_MS).toInt()
+        val lagMs = (chosen * BIN_MS).toInt()
+        latencyMs = lagMs
         matchCount++
         confident = matchCount >= 2
+
+        if (!clockTrusted && lastGameTimeMs > 0 && lastArrivalNs > 0L) {
+            val currentGap = (lastArrivalNs / 1_000_000L) - lastGameTimeMs.toLong()
+            minClockGapMs = currentGap - lagMs.toLong()
+            hasMinClockGap = true
+            queueGrowthMs = lagMs
+            lastDriftAdjustNs = lastArrivalNs
+            driftAccumNs = 0L
+            clockTrusted = true
+        }
     }
 
     /** Advances incremental lag search and hysteresis state using [nowNs]. */
@@ -480,8 +477,11 @@ class LatencyEstimator {
             clearEchoHistory()
         }
         advanceSearch(nowNs)
-        val lateNow = (latencyMs >= 0 && latencyMs > LATE_HIGH_MS) || queueGrowthMs > LATE_HIGH_MS
-        val underLow = (latencyMs < 0 || latencyMs < LATE_LOW_MS) && queueGrowthMs < LATE_LOW_MS
+        val lateNow = (latencyMs >= 0 && latencyMs > LATE_HIGH_MS) ||
+            (clockTrusted && queueGrowthMs > LATE_HIGH_MS)
+        val underLow = clockTrusted &&
+            (latencyMs < 0 || latencyMs < LATE_LOW_MS) &&
+            queueGrowthMs < LATE_LOW_MS
 
         if (!paused) {
             if (lateNow) {

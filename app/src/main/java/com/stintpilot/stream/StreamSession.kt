@@ -229,11 +229,12 @@ class StreamSession(
     fun startWithLadder(
         consoleId: String,
         requestedTier: ResolutionTier,
-        onStatus: (String) -> Unit = {}
+        onStatus: (String) -> Unit = {},
+        mediaDiet: Boolean = com.stintpilot.settings.DriftSettings.mediaDiet
     ): SessionStartResult {
         stopped = false
         if (auth != null) baseHost = auth.tokenStore.xhomeHost
-        val ladder = buildLadder(requestedTier)
+        val ladder = buildLadder(requestedTier, mediaDiet)
         val failureReasons = mutableListOf<String>()
 
         for ((idx, tier) in ladder.withIndex()) {
@@ -567,18 +568,20 @@ class StreamSession(
     }
 
     companion object {
-        fun buildLadder(requested: ResolutionTier): List<ResolutionTier> = when (requested) {
-            ResolutionTier.P1080_HQ_1440 -> listOf(
-                ResolutionTier.P1080_HQ_1440,
-                ResolutionTier.P1080,
-                ResolutionTier.P720
-            )
-            ResolutionTier.P1080 -> listOf(
-                ResolutionTier.P1080,
-                ResolutionTier.P720
-            )
-            ResolutionTier.P720 -> listOf(ResolutionTier.P720)
-        }
+        fun buildLadder(requested: ResolutionTier, mediaDiet: Boolean = false): List<ResolutionTier> =
+            if (mediaDiet) listOf(ResolutionTier.P720)
+            else when (requested) {
+                ResolutionTier.P1080_HQ_1440 -> listOf(
+                    ResolutionTier.P1080_HQ_1440,
+                    ResolutionTier.P1080,
+                    ResolutionTier.P720
+                )
+                ResolutionTier.P1080 -> listOf(
+                    ResolutionTier.P1080,
+                    ResolutionTier.P720
+                )
+                ResolutionTier.P720 -> listOf(ResolutionTier.P720)
+            }
 
         fun buildDeviceInfoHeader(
             osName: String,

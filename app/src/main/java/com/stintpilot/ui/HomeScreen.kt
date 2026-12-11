@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stintpilot.settings.DriftSettings
+import com.stintpilot.settings.ResolutionTier
 
 data class ConsoleEntry(
     val serverId: String,
@@ -61,6 +62,8 @@ fun HomeScreen(
     var adpf by remember { mutableStateOf(DriftSettings.adpfEnabled) }
     var wifiLock by remember { mutableStateOf(DriftSettings.wifiLowLatencyLock) }
     var osHints by remember { mutableStateOf(DriftSettings.osHintsEnabled) }
+    var mediaDiet by remember { mutableStateOf(DriftSettings.mediaDiet) }
+    var resTier by remember { mutableStateOf(DriftSettings.resolutionTier) }
 
     Column(
         modifier = Modifier
@@ -236,6 +239,36 @@ fun HomeScreen(
                     osHints = it
                     DriftSettings.osHintsEnabled = it
                     DriftSettings.save()
+                }
+                LatencyToggleRow("Media Diet (720p / Minimal Media)", mediaDiet) {
+                    mediaDiet = it
+                    DriftSettings.mediaDiet = it
+                    if (it) {
+                        resTier = ResolutionTier.P720
+                        DriftSettings.resolutionTier = ResolutionTier.P720
+                    }
+                    DriftSettings.save()
+                }
+                if (!mediaDiet) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Stream Resolution: ${resTier.label}", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ResolutionTier.entries.forEach { tier ->
+                                OutlinedButton(
+                                    onClick = {
+                                        resTier = tier
+                                        DriftSettings.resolutionTier = tier
+                                        DriftSettings.save()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) { Text(tier.label, maxLines = 1) }
+                            }
+                        }
+                    }
                 }
             }
         }

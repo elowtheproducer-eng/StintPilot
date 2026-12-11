@@ -30,9 +30,15 @@ class ModeAndProfileStoreTest {
         assertFalse(restored.hasOverride("forza_motorsport"))
         assertEquals(0.65f, restored.effectiveProfile(GameKind.FORZA_MOTORSPORT).tireCliffWear, 1e-5f)
 
-        store.brakeCeiling.onConfirmedLock(GameKind.F1, CarCategory.FORMULA, 50f, 0.84f)
-        val restoredWithBc = GameProfileStore().apply { loadFromJsonString(store.toJsonString()) }
-        assertEquals(0.80f, restoredWithBc.brakeCeiling.cap(GameKind.F1, CarCategory.FORMULA, 50f), 1e-4f)
+        val curF1 = store.assistLimits.get(GameKind.F1, CarCategory.FORMULA)
+        store.assistLimits.set(GameKind.F1, CarCategory.FORMULA, curF1.copy(lockWheelSpeedRatio = 0.78f))
+        val restoredWithLim = GameProfileStore().apply { loadFromJsonString(store.toJsonString()) }
+        assertEquals(0.78f, restoredWithLim.assistLimits.get(GameKind.F1, CarCategory.FORMULA).lockWheelSpeedRatio, 1e-4f)
+
+        // Legacy JSON with brakeCeilings loads cleanly, ignores brakeCeilings, and drops it on next save
+        val legacyJson = "{\"overrides\":{},\"brakeCeilings\":{\"3:FORMULA\":[0.7,0.7]}}"
+        val fromLegacy = GameProfileStore().apply { loadFromJsonString(legacyJson) }
+        assertFalse(fromLegacy.toJsonString().contains("brakeCeilings"))
     }
 
     @Test

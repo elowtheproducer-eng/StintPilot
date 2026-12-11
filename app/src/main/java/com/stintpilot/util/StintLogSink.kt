@@ -27,7 +27,7 @@ object StintLogSink {
             append("started=").append(stamp).append('\n')
             append("device=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                 .append(" android=").append(Build.VERSION.RELEASE).append('\n')
-            append("log_version=2\n")
+            append("log_version=3\n")
             append(headerExtra)
         }
         val viaStore = runCatching {

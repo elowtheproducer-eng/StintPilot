@@ -34,6 +34,14 @@ class StintHub {
     @Volatile var latencyMs: Int = -1
     @Volatile var queueGrowthMs: Int = 0
     @Volatile var assistsPausedLate: Boolean = false
+    @Volatile var lastTrimCause: Int = 0
+    @Volatile var lastTrimValue: Float = 0f
+    @Volatile var lastTrimLimit: Float = 0f
+    @Volatile var lateDataDurationMs: Long = 0L
+    @Volatile var activeMediaLevel: Int = -1
+    @Volatile var videoKbps: Int = -1
+    @Volatile var wifiWarning: String? = null
+    @Volatile var mediaOffNoEchoPrompt: Boolean = false
 
     private var lastPublishNs = 0L
 

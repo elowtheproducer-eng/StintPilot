@@ -52,8 +52,18 @@ data class DriftTuning(
     val outputScale: Float = 1.0f,            // Final output gain after curve (0.25..1.5), for games with hot/soft steering
     val invertOutput: Boolean = false,        // Flip steering output direction (display stays unchanged)
     val assist: AssistTuning = AssistTuning(), // Telemetry Drift Assist (Stage 2), saved per preset
-    val rumbleEnabled: Boolean = true,        // Play the game's rumble on the controller
-    val rumbleStrength: Float = 1.0f          // 0..1 scale on rumble amplitude
+    val rumbleEnabled: Boolean = true,        // Master switch for controller rumble
+    val rumbleStrength: Float = 1.0f,         // 0..1 master scale on rumble amplitude
+    val rumbleBodyEnabled: Boolean = true,    // Play left/right body motor rumble
+    val rumbleTriggerEnabled: Boolean = true, // Emulate left/right trigger rumble on body motors
+    val rumbleBodyStrength: Float = 1.0f,     // 0..1 body rumble scale
+    val rumbleTriggerStrength: Float = 1.0f,  // 0..1 trigger rumble scale
+    val rumbleTriggerPulseMs: Int = 30,       // Trigger pulse width (20..120 ms)
+    val rumbleMirror: Boolean = false,        // Swap left and right motors
+    val invertLeftX: Boolean = false,
+    val invertLeftY: Boolean = false,
+    val invertRightX: Boolean = false,
+    val invertRightY: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("maxRatePerSec", maxRatePerSec.toDouble())
@@ -78,6 +88,16 @@ data class DriftTuning(
         put("assist", assist.toJson())
         put("rumbleEnabled", rumbleEnabled)
         put("rumbleStrength", rumbleStrength.toDouble())
+        put("rumbleBodyEnabled", rumbleBodyEnabled)
+        put("rumbleTriggerEnabled", rumbleTriggerEnabled)
+        put("rumbleBodyStrength", rumbleBodyStrength.toDouble())
+        put("rumbleTriggerStrength", rumbleTriggerStrength.toDouble())
+        put("rumbleTriggerPulseMs", rumbleTriggerPulseMs)
+        put("rumbleMirror", rumbleMirror)
+        put("invertLeftX", invertLeftX)
+        put("invertLeftY", invertLeftY)
+        put("invertRightX", invertRightX)
+        put("invertRightY", invertRightY)
     }
 
     companion object {
@@ -107,7 +127,17 @@ data class DriftTuning(
             invertOutput = obj.optBoolean("invertOutput", false),
             assist = obj.optJSONObject("assist")?.let { AssistTuning.fromJson(it) } ?: AssistTuning(),
             rumbleEnabled = obj.optBoolean("rumbleEnabled", true),
-            rumbleStrength = obj.optDouble("rumbleStrength", 1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }
+            rumbleStrength = obj.optDouble("rumbleStrength", 1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f },
+            rumbleBodyEnabled = obj.optBoolean("rumbleBodyEnabled", true),
+            rumbleTriggerEnabled = obj.optBoolean("rumbleTriggerEnabled", true),
+            rumbleBodyStrength = obj.optDouble("rumbleBodyStrength", 1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f },
+            rumbleTriggerStrength = obj.optDouble("rumbleTriggerStrength", 1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f },
+            rumbleTriggerPulseMs = obj.optInt("rumbleTriggerPulseMs", 30).coerceIn(20, 120),
+            rumbleMirror = obj.optBoolean("rumbleMirror", false),
+            invertLeftX = obj.optBoolean("invertLeftX", false),
+            invertLeftY = obj.optBoolean("invertLeftY", false),
+            invertRightX = obj.optBoolean("invertRightX", false),
+            invertRightY = obj.optBoolean("invertRightY", false)
         )
     }
 }
@@ -131,6 +161,8 @@ object DriftSettings {
     @Volatile var adpfEnabled: Boolean = true
     @Volatile var osHintsEnabled: Boolean = true
     @Volatile var wifiLowLatencyLock: Boolean = true
+    @Volatile var mediaDiet: Boolean = true
+    @Volatile var videoBitrateCapMbps: Int = 2
 
     // Active Drift Mode tuning & lock
     @Volatile var tuning: DriftTuning = DriftTuning()
@@ -247,6 +279,8 @@ object DriftSettings {
         adpfEnabled = prefs.getBoolean("adpf", true)
         osHintsEnabled = prefs.getBoolean("os_hints", true)
         wifiLowLatencyLock = prefs.getBoolean("wifi_lock", true)
+        mediaDiet = prefs.getBoolean("media_diet", true)
+        videoBitrateCapMbps = prefs.getInt("video_bitrate_cap_mbps", 2).coerceIn(1, 150)
         settingsLocked = prefs.getBoolean("settings_locked", false)
         autoSwitchProfiles = prefs.getBoolean("auto_switch_profiles", true)
         activePresetId = prefs.getString("active_preset_id", "forza_horizon") ?: "forza_horizon"
@@ -310,6 +344,8 @@ object DriftSettings {
             .putBoolean("adpf", adpfEnabled)
             .putBoolean("os_hints", osHintsEnabled)
             .putBoolean("wifi_lock", wifiLowLatencyLock)
+            .putBoolean("media_diet", mediaDiet)
+            .putInt("video_bitrate_cap_mbps", videoBitrateCapMbps.coerceIn(1, 150))
             .putBoolean("settings_locked", settingsLocked)
             .putBoolean("auto_switch_profiles", autoSwitchProfiles)
             .putString("active_preset_id", activePresetId)
@@ -319,6 +355,18 @@ object DriftSettings {
     }
 
     @Synchronized
+
+    fun getConsoleMediaLevel(consoleId: String): Int {
+        val def = if (mediaDiet) 0 else 2
+        if (!::prefs.isInitialized || consoleId.isBlank()) return def
+        return prefs.getInt("media_level_$consoleId", def).coerceIn(0, 2)
+    }
+
+    fun setConsoleMediaLevel(consoleId: String, level: Int) {
+        if (!::prefs.isInitialized || consoleId.isBlank()) return
+        prefs.edit().putInt("media_level_$consoleId", level.coerceIn(0, 2)).apply()
+    }
+
     fun activePreset(): DriftPreset =
         presets.firstOrNull { it.id == activePresetId }
             ?: presets.firstOrNull()
@@ -436,6 +484,67 @@ object DriftSettings {
         }
         presets = updated
         activePresetId = id
+        save()
+    }
+
+    @Synchronized
+    fun exportControllerJson(): JSONObject = JSONObject().apply {
+        put("activePresetId", activePresetId)
+        put("autoSwitchProfiles", autoSwitchProfiles)
+        put("tuning", tuning.toJson())
+        put("presets", JSONArray().apply {
+            for (p in presets) {
+                put(JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("gameKind", p.gameKind)
+                    put("tuning", p.tuning.toJson())
+                })
+            }
+        })
+    }
+
+    @Synchronized
+    fun applyControllerJson(obj: JSONObject, replace: Boolean) {
+        if (replace) {
+            presets = defaultPresets()
+            activePresetId = "forza_horizon"
+            tuning = DriftTuning()
+            autoSwitchProfiles = true
+        }
+        if (obj.has("autoSwitchProfiles")) {
+            autoSwitchProfiles = obj.optBoolean("autoSwitchProfiles", autoSwitchProfiles)
+        }
+        obj.optJSONArray("presets")?.let { arr ->
+            val current = if (replace) mutableListOf<DriftPreset>() else presets.toMutableList()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").ifBlank { continue }
+                val name = o.optString("name", id)
+                val gk = if (o.has("gameKind")) o.optInt("gameKind", GameKind.UNKNOWN) else inferGameKind(id)
+                val tObj = o.optJSONObject("tuning") ?: continue
+                val item = DriftPreset(id = id, name = name, tuning = DriftTuning.fromJson(tObj), gameKind = gk)
+                val idx = current.indexOfFirst { it.id == id }
+                if (idx >= 0) current[idx] = item else current += item
+            }
+            if (current.isNotEmpty()) presets = current
+        }
+        val reqActive = obj.optString("activePresetId", "")
+        if (reqActive.isNotBlank() && presets.any { it.id == reqActive }) {
+            activePresetId = reqActive
+        }
+        obj.optJSONObject("tuning")?.let { tObj ->
+            tuning = DriftTuning.fromJson(tObj)
+        }
+        save()
+    }
+
+    @Synchronized
+    fun resetControllerSettings() {
+        presets = defaultPresets()
+        activePresetId = "forza_horizon"
+        tuning = presets.first().tuning
+        autoSwitchProfiles = true
         save()
     }
 }

@@ -19,7 +19,7 @@ class OsHints(private val activity: Activity) {
 
     private var wifiLock: WifiManager.WifiLock? = null
 
-    fun applyAll() {
+    fun applyAll(): Boolean {
         val useHints = DriftSettings.osHintsEnabled
         if (useHints && Build.VERSION.SDK_INT >= 33) {
             runCatching {
@@ -38,10 +38,11 @@ class OsHints(private val activity: Activity) {
                 m.invoke(activity.window, false)
             }
         }
-        applyWifiLock()
+        return applyWifiLock()
     }
 
-    private fun applyWifiLock() {
+    /** Ensures Wi-Fi low-latency lock is held when enabled and on Wi-Fi; returns current `isHeld` state. */
+    fun applyWifiLock(): Boolean {
         val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val net = cm?.activeNetwork
         val caps = cm?.getNetworkCapabilities(net)
@@ -63,7 +64,12 @@ class OsHints(private val activity: Activity) {
         } else {
             releaseWifiLock()
         }
+        val held = wifiLock?.isHeld == true
+        Diag.log("wifi_lock held=$held")
+        return held
     }
+
+    fun isWifiLockHeld(): Boolean = wifiLock?.isHeld == true
 
     fun releaseWifiLock() {
         if (wifiLock?.isHeld == true) {

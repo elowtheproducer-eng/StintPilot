@@ -2,9 +2,11 @@ package com.stintpilot.stream
 
 import android.content.Context
 import com.stintpilot.latency.NetTuner
+import com.stintpilot.settings.DriftSettings
 import com.stintpilot.util.Diag
 import org.json.JSONArray
 import org.json.JSONObject
+import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -32,20 +34,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Manages libwebrtc PeerConnection lifecycle, SDP/ICE signaling, Xbox DataChannels
- * (`chat`, `controlV1`, `input`, `messageV1`), 1 Hz RTT/ICE-port stats polling, and keepalive.
- * Video track is attached to a no-op sink since StintPilot renders on the main monitor.
+ * (`chat`, `controlV1`, `input`, `messageV1`), 1 Hz RTT/ICE-port/video_kbps stats polling,
+ * keepalive, and Section 8C media diet ladder (level 0 off, level 1 diet, level 2 full).
  */
 class PeerManager(
     private val context: Context,
+    private val consoleId: String = "",
     private val onInputChannelReady: (DataChannel) -> Unit = {},
     private val onStatusChanged: (String) -> Unit = {},
     private val onError: (String) -> Unit = {},
     private val onHandshakeCompleted: () -> Unit = {},
     private val onRttUpdated: (Float) -> Unit = {},
-    private val onInputMessage: (ByteArray) -> Unit = {}
+    private val onInputMessage: (ByteArray) -> Unit = {},
+    private val onMediaLevelChanged: (Int) -> Unit = {},
+    private val onVideoKbpsUpdated: (Int) -> Unit = {},
+    private val onInputOpen: () -> Unit = {},
+    private val isDrivingProvider: () -> Boolean = { false }
 ) {
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
+    private var prewarmedDietDecoder: Boolean? = null
     private var peerConnection: PeerConnection? = null
     var controlChannel: ControlChannel? = null
         private set
@@ -62,39 +70,89 @@ class PeerManager(
     private val gatheredIce = CopyOnWriteArrayList<IceCandidate>()
     private var sentIceCount = 0
     private var activeSource: StreamSource? = null
+    private var activeKeepaliveSec: Int = 12
     private val noOpSink = VideoSink { _ -> }
 
-    fun prewarm() {
-        if (factory != null) return
+    private var levelController = MediaLevelController(
+        initialLevel = if (DriftSettings.mediaDiet) DriftSettings.getConsoleMediaLevel(consoleId) else 2,
+        mediaDiet = DriftSettings.mediaDiet
+    )
+    private var lastVideoBytes: Long = -1L
+    private var lastVideoBytesMs: Long = 0L
+
+    val activeMediaLevel: Int
+        get() = levelController.activeLevel
+
+    fun prewarm(useDietDecoder: Boolean = DriftSettings.mediaDiet) {
+        if (factory != null && prewarmedDietDecoder == useDietDecoder) return
+        if (factory != null) {
+            runCatching { factory?.dispose() }
+            factory = null
+        }
         val appCtx = context.applicationContext
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(appCtx)
                 .setFieldTrials(SignalingClient.buildFieldTrials(0))
                 .createInitializationOptions()
         )
-        val egl = EglBase.create()
-        eglBase = egl
+        val egl = eglBase ?: EglBase.create().also { eglBase = it }
         val adm = AudioSetup.createAudioDeviceModule(appCtx)
+        if (useDietDecoder) {
+            runCatching { adm.setSpeakerMute(true) }
+        }
+        val decoderFactory = if (useDietDecoder) {
+            NullVideoDecoderFactory(egl.eglBaseContext)
+        } else {
+            DefaultVideoDecoderFactory(egl.eglBaseContext)
+        }
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(adm)
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .setVideoDecoderFactory(decoderFactory)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .createPeerConnectionFactory()
         adm.release()
-        Diag.log("PeerManager: PeerConnectionFactory pre-warmed")
+        prewarmedDietDecoder = useDietDecoder
+        Diag.log("PeerManager: PeerConnectionFactory pre-warmed (dietDecoder=$useDietDecoder)")
     }
 
     fun start(source: StreamSource, keepaliveSec: Int = 12) {
         if (!started.compareAndSet(false, true)) return
+        val initialLevel = if (!DriftSettings.mediaDiet) 2 else DriftSettings.getConsoleMediaLevel(consoleId)
+        levelController = MediaLevelController(initialLevel, DriftSettings.mediaDiet)
+        activeKeepaliveSec = keepaliveSec
+        startInternal(source, keepaliveSec)
+    }
+
+    /** Drops one media level (e.g. 0 -> 1) on user tap and reconnects without altering auto-fallback. */
+    fun restartWithMediaLevel(newLevel: Int) {
+        val source = activeSource ?: return
+        val clamped = newLevel.coerceIn(0, 2)
+        if (consoleId.isNotBlank() && DriftSettings.mediaDiet) {
+            DriftSettings.setConsoleMediaLevel(consoleId, clamped)
+        }
+        levelController = MediaLevelController(clamped, DriftSettings.mediaDiet)
+        stopInternal(stopRemoteSession = false)
+        if (started.compareAndSet(false, true)) {
+            startInternal(source, activeKeepaliveSec)
+        }
+    }
+
+    private fun startInternal(source: StreamSource, keepaliveSec: Int) {
         activeSource = source
         remoteDescSet.set(false)
         initialIceSent.set(false)
         iceGatheringLatch = CountDownLatch(1)
         gatheredIce.clear()
         sentIceCount = 0
+        lastVideoBytes = -1L
+        lastVideoBytesMs = 0L
 
-        onStatusChanged("Initializing WebRTC...")
-        prewarm()
+        val level = levelController.activeLevel
+        val mediaDiet = DriftSettings.mediaDiet
+        val useDiet = mediaDiet && level < 2
+        onMediaLevelChanged(level)
+        onStatusChanged("Initializing WebRTC (media L$level)...")
+        prewarm(useDietDecoder = useDiet)
         val f = factory ?: error("PeerConnectionFactory failed")
 
         val offerConstraints = MediaConstraints()
@@ -154,23 +212,39 @@ class PeerManager(
             override fun onRenegotiationNeeded() {}
 
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
-                val track = receiver?.track()
-                track?.setEnabled(true)
-                if (track is VideoTrack) {
-                    runCatching { track.addSink(noOpSink) }
+                val track = receiver?.track() ?: return
+                if (track is AudioTrack) {
+                    if (levelController.activeLevel <= 1 || DriftSettings.mediaDiet) {
+                        runCatching {
+                            track.setVolume(0.0)
+                            track.setEnabled(false)
+                        }
+                    } else {
+                        track.setEnabled(true)
+                    }
+                } else {
+                    track.setEnabled(true)
+                    if (track is VideoTrack) {
+                        runCatching { track.addSink(noOpSink) }
+                    }
                 }
             }
         }) ?: error("createPeerConnection returned null")
 
         peerConnection = pc
 
+        val transceiverDir = if (level == 0) {
+            RtpTransceiver.RtpTransceiverDirection.INACTIVE
+        } else {
+            RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+        }
         pc.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
-            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+            RtpTransceiver.RtpTransceiverInit(transceiverDir)
         )
         pc.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
-            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+            RtpTransceiver.RtpTransceiverInit(transceiverDir)
         )
 
         val chatDc = pc.createDataChannel("chat", DataChannel.Init().apply {
@@ -193,7 +267,15 @@ class PeerManager(
         // Console -> client reports on the input channel (rumble / vibration)
         inDc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) {}
-            override fun onStateChange() {}
+            override fun onStateChange() {
+                if (inDc.state() == DataChannel.State.OPEN) {
+                    levelController.markInputOpen()
+                    if (DriftSettings.mediaDiet && consoleId.isNotBlank()) {
+                        DriftSettings.setConsoleMediaLevel(consoleId, levelController.activeLevel)
+                    }
+                    onInputOpen()
+                }
+            }
             override fun onMessage(buffer: DataChannel.Buffer) {
                 runCatching {
                     val dup = buffer.data.duplicate()
@@ -264,10 +346,17 @@ class PeerManager(
         onStatusChanged("Creating WebRTC offer...")
         pc.createOffer(object : SdpObserverAdapter("createOffer", onError) {
             override fun onCreateSuccess(sdp: SessionDescription) {
-                val patched = SignalingClient.patchSdpForCodecAndBitrate(
+                val capMbps = if (useDiet) DriftSettings.videoBitrateCapMbps else 10
+                val patchedCodec = SignalingClient.patchSdpForCodecAndBitrate(
                     sdp = sdp.description,
                     codecPref = 2, // H264 lightweight
-                    bitrateCapMbps = 10
+                    bitrateCapMbps = capMbps,
+                    stripVideoRepair = useDiet
+                )
+                val patched = SignalingClient.patchSdpForMedia(
+                    sdp = patchedCodec,
+                    mediaLevel = level,
+                    mediaDiet = mediaDiet
                 )
                 val localSdp = SessionDescription(sdp.type, patched)
                 pc.setLocalDescription(object : SdpObserverAdapter("setLocalSdp", onError) {
@@ -416,10 +505,29 @@ class PeerManager(
         exec.scheduleWithFixedDelay({
             if (!started.get()) return@scheduleWithFixedDelay
             sec++
+            if (isDrivingProvider()) {
+                levelController.markDriven()
+            } else if (sec >= 15) {
+                val nextLevel = levelController.tryPreDriveTimeoutFallback(sec * 1000L)
+                if (nextLevel != null) {
+                    Diag.log("PeerManager: input not open within 15s, falling back to media level $nextLevel")
+                    if (consoleId.isNotBlank() && DriftSettings.mediaDiet) {
+                        DriftSettings.setConsoleMediaLevel(consoleId, nextLevel)
+                    }
+                    Thread {
+                        stopInternal(stopRemoteSession = false)
+                        if (started.compareAndSet(false, true)) {
+                            startInternal(source, activeKeepaliveSec)
+                        }
+                    }.start()
+                    return@scheduleWithFixedDelay
+                }
+            }
             runCatching {
                 pc.getStats { report ->
                     var rttMs = 0f
                     var activeLocalPort = 0
+                    var videoBytes = -1L
                     val statsMap = report.statsMap
                     var selectedPairId: String? = null
                     for ((_, s) in statsMap) {
@@ -443,6 +551,12 @@ class PeerManager(
                                     if (portNum > 0) activeLocalPort = portNum
                                 }
                             }
+                        } else if (s.type == "inbound-rtp") {
+                            val kind = (s.members["kind"] ?: s.members["mediaType"]) as? String
+                            if (kind == "video") {
+                                val bytes = (s.members["bytesReceived"] as? Number)?.toLong() ?: -1L
+                                if (bytes >= 0L) videoBytes = bytes
+                            }
                         }
                     }
                     if (activeLocalPort > 0 && activeLocalPort != NetTuner.lastIceLocalPort) {
@@ -450,6 +564,19 @@ class PeerManager(
                     }
                     if (rttMs > 0f) {
                         onRttUpdated(rttMs)
+                    }
+                    if (videoBytes >= 0L) {
+                        val nowMs = System.currentTimeMillis()
+                        if (lastVideoBytes >= 0L && nowMs > lastVideoBytesMs && videoBytes >= lastVideoBytes) {
+                            val deltaBytes = videoBytes - lastVideoBytes
+                            val dtMs = (nowMs - lastVideoBytesMs).coerceAtLeast(1L)
+                            val kbps = ((deltaBytes * 8L) / dtMs).toInt().coerceAtLeast(0)
+                            onVideoKbpsUpdated(kbps)
+                        } else if (lastVideoBytes < 0L) {
+                            onVideoKbpsUpdated(0)
+                        }
+                        lastVideoBytes = videoBytes
+                        lastVideoBytesMs = nowMs
                     }
                 }
             }
@@ -460,11 +587,17 @@ class PeerManager(
     }
 
     fun stop() {
+        stopInternal(stopRemoteSession = true)
+    }
+
+    private fun stopInternal(stopRemoteSession: Boolean) {
         if (!started.getAndSet(false)) return
         statsTimer?.shutdownNow()
         statsTimer = null
-        runCatching { activeSource?.stopSession() }
-        activeSource = null
+        if (stopRemoteSession) {
+            runCatching { activeSource?.stopSession() }
+            activeSource = null
+        }
         runCatching { chatChannel?.close() }
         runCatching { controlChannel?.let { } }
         runCatching { inputChannel?.close() }
@@ -482,6 +615,7 @@ class PeerManager(
         stop()
         runCatching { factory?.dispose() }
         factory = null
+        prewarmedDietDecoder = null
         runCatching { eglBase?.release() }
         eglBase = null
     }

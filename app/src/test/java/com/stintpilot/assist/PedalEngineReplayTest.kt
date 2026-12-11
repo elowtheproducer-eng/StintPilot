@@ -1,18 +1,130 @@
 package com.stintpilot.assist
 
 import com.stintpilot.telemetry.ForzaTelemetry
+import com.stintpilot.telemetry.GameKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PedalEngineReplayTest {
+
     @Test
-    fun real20261210LogExcerptWarmsGripEnvelopeAvoidsCleanCornerTrimsAndCatchesWheelspin() {
+    fun replay20261211SegmentsMatchExpectedStaticLimitsAndCauses() {
+        val stream = javaClass.classLoader!!.getResourceAsStream("replay_20261211_excerpt.csv")
+        assertNotNull("replay_20261211_excerpt.csv missing from test resources", stream)
+        val lines = stream!!.bufferedReader().readLines().filter { it.isNotBlank() }
+        val header = lines.first().split(",")
+        val idx = header.withIndex().associate { it.value to it.index }
+        fun f(cols: List<String>, name: String) = cols[idx[name]!!].toFloat()
+        fun i(cols: List<String>, name: String) = cols[idx[name]!!].toInt()
+
+        val bySeg = lines.drop(1).map { it.split(",") }.groupBy { it[idx["segment"]!!] }
+        val table = AssistLimitTable()
+
+        fun runSegment(segName: String, onRow: (timeMs: Int, eng: PedalEngine) -> Unit) {
+            val rows = bySeg[segName]!!
+            val eng = PedalEngine()
+            val t = ForzaTelemetry().apply {
+                game = GameKind.F1
+                raceOn = 1
+            }
+            var prevMs = -1
+            var seq = 0L
+            for (c in rows) {
+                val ms = i(c, "time_ms")
+                val dt = if (prevMs >= 0) ((ms - prevMs) / 1000f).coerceIn(0.004f, 0.05f) else 0.016f
+                prevMs = ms
+                seq++
+                t.seq = seq
+                t.timestampMs = ms
+                t.speed = f(c, "speed_ms")
+                t.wheelSpeedFL = f(c, "wheel_fl")
+                t.wheelSpeedFR = f(c, "wheel_fr")
+                t.wheelSpeedRL = f(c, "wheel_rl")
+                t.wheelSpeedRR = f(c, "wheel_rr")
+                t.ratioRL = f(c, "ratio_rl")
+                t.ratioRR = f(c, "ratio_rr")
+                t.vx = f(c, "vx")
+                t.vz = f(c, "vz")
+                t.angVelY = f(c, "angvel_y")
+                t.accX = f(c, "acc_x")
+                val brake = f(c, "brake")
+                val throttle = f(c, "throttle")
+
+                eng.tick(
+                    rawBrake = brake,
+                    rawThrottle = throttle,
+                    rawSteer = 0f,
+                    dtSec = dt,
+                    t = t,
+                    telemetryFresh = true,
+                    enabled = true,
+                    category = CarCategory.FORMULA,
+                    dataAgeOk = true,
+                    latencyMs = 40,
+                    limitsTable = table
+                )
+                onRow(ms, eng)
+            }
+        }
+
+        // 1. brake_normal: no BRAKE_LOCK at all (50 ms dip at 71150..71200 must not fire)
+        runSegment("brake_normal") { ms, eng ->
+            assertFalse("Unexpected BRAKE_LOCK at $ms", eng.brakeTrimCause == TrimCause.BRAKE_LOCK)
+        }
+
+        // 2. brake_lock: no BRAKE_LOCK before 98868; BRAKE_LOCK at 98868
+        var lockAt98868 = false
+        runSegment("brake_lock") { ms, eng ->
+            if (ms < 98868) {
+                assertFalse("BRAKE_LOCK fired too early at $ms", eng.brakeTrimCause == TrimCause.BRAKE_LOCK)
+            } else if (ms == 98868) {
+                assertEquals(TrimCause.BRAKE_LOCK, eng.brakeTrimCause)
+                lockAt98868 = true
+            }
+        }
+        assertTrue(lockAt98868)
+
+        // 3. brake_full: no BRAKE_LOCK before 187243; BRAKE_LOCK at 187243 with brakeOut = 0.50
+        var fullAt187243 = false
+        runSegment("brake_full") { ms, eng ->
+            if (ms < 187243) {
+                assertFalse("BRAKE_LOCK fired too early at $ms", eng.brakeTrimCause == TrimCause.BRAKE_LOCK)
+            } else if (ms == 187243) {
+                assertEquals(TrimCause.BRAKE_LOCK, eng.brakeTrimCause)
+                assertEquals(0.50f, eng.brakeOut, 1e-3f)
+                fullAt187243 = true
+            }
+        }
+        assertTrue(fullAt187243)
+
+        // 4. slide: THR_WHEELSPIN first at 147909; THR_SPIN first at 148059 with throttleOut = 0.40
+        var firstWsMs = -1
+        var firstSpinMs = -1
+        var spinThrottleOut = -1f
+        runSegment("slide") { ms, eng ->
+            if (firstWsMs < 0 && eng.throttleTrimCause == TrimCause.THR_WHEELSPIN) {
+                firstWsMs = ms
+            }
+            if (firstSpinMs < 0 && eng.throttleTrimCause == TrimCause.THR_SPIN) {
+                firstSpinMs = ms
+                spinThrottleOut = eng.throttleOut
+            }
+        }
+        assertEquals(147909, firstWsMs)
+        assertEquals(148059, firstSpinMs)
+        assertEquals(0.40f, spinThrottleOut, 1e-3f)
+    }
+
+    @Test
+    fun real20261210LogExcerptHasZeroCornerTrimsAndCatchesWheelspin() {
         val stream = javaClass.classLoader!!.getResourceAsStream("replay_20261210_excerpt.csv")
         assertNotNull("replay_20261210_excerpt.csv missing from test resources", stream)
 
         val lines = stream!!.bufferedReader().readLines()
-        assertTrue(lines.size in 10..201) // header + <= 200 rows
+        assertTrue(lines.size in 10..201)
 
         val header = lines.first().split(",")
         val idx = header.withIndex().associate { it.value to it.index }
@@ -20,16 +132,19 @@ class PedalEngineReplayTest {
         fun i(cols: List<String>, name: String) = cols[idx[name]!!].toInt()
         fun l(cols: List<String>, name: String) = cols[idx[name]!!].toLong()
 
+        val table = AssistLimitTable()
+        val defF1 = table.get(GameKind.F1, CarCategory.FORMULA)
+        table.set(GameKind.F1, CarCategory.FORMULA, defF1.copy(lateralEnabled = true))
+
         val eng = PedalEngine()
         val t = ForzaTelemetry()
 
-        var cornerStartMs = -1L
         var prevCornerMs = -1L
-        var cleanAfterWarmup = 0
-        var cleanTrimmedAfterWarmup = 0
+        var cornerRows = 0
+        var cornerTrimmed = 0
 
         var prevSpinMs = -1L
-        var spinCaught = 0
+        var spinWsCaught = 0
         var minSpinThrottleOut = 1f
 
         for (line in lines.drop(1)) {
@@ -70,7 +185,6 @@ class PedalEngineReplayTest {
             val padRt = f(c, "pad_rt")
 
             val dtSec = if (seg == "corner") {
-                if (cornerStartMs < 0L) cornerStartMs = monoMs
                 val d = if (prevCornerMs > 0L) ((monoMs - prevCornerMs) / 1000f).coerceIn(0.004f, 0.05f) else 0.010f
                 prevCornerMs = monoMs
                 d
@@ -90,31 +204,24 @@ class PedalEngineReplayTest {
                 enabled = true,
                 category = CarCategory.FORMULA,
                 dataAgeOk = true,
-                latencyMs = 40
+                latencyMs = 40,
+                limitsTable = table
             )
 
             if (seg == "corner") {
-                // After the first 0.4 s of real cornering warms GripEnvelope, fast clean corners should not trim
-                if (monoMs - cornerStartMs >= 400L) {
-                    cleanAfterWarmup++
-                    if (eng.throttleTrimmed) cleanTrimmedAfterWarmup++
-                }
+                cornerRows++
+                if (eng.throttleTrimmed) cornerTrimmed++
             } else if (seg == "spin") {
-                if (eng.throttleTrimmed && padRt > 0.5f) {
-                    spinCaught++
+                if (eng.throttleTrimCause == TrimCause.THR_WHEELSPIN && padRt > 0.5f) {
+                    spinWsCaught++
                     if (eng.throttleOut < minSpinThrottleOut) minSpinThrottleOut = eng.throttleOut
                 }
             }
         }
 
-        // GripEnvelope was warmed naturally by the earlier real rows (no manual pre-warming)
-        assertTrue("Expected GripEnvelope > 20 m/s^2 at 91 m/s", eng.gripEnvelope.envelope(91f) > 20f)
-        assertTrue("Expected clean corner samples after warmup", cleanAfterWarmup >= 50)
-        val trimRate = cleanTrimmedAfterWarmup.toFloat() / cleanAfterWarmup.toFloat()
-        assertTrue("Clean corner trim rate too high: $trimRate", trimRate < 0.05f)
-
-        // Wheelspin segment must trigger a bounded throttle cut
-        assertTrue("Expected wheelspin trim on real spin rows", spinCaught >= 1)
-        assertTrue("Expected bounded throttle cut (>= 0.35), got $minSpinThrottleOut", minSpinThrottleOut >= 0.35f)
+        assertTrue("Expected corner samples", cornerRows >= 50)
+        assertEquals("Expected zero throttle trims on clean corner rows", 0, cornerTrimmed)
+        assertTrue("Expected THR_WHEELSPIN on real spin rows", spinWsCaught >= 1)
+        assertTrue("Expected throttleOut >= 0.40, got $minSpinThrottleOut", minSpinThrottleOut >= 0.40f)
     }
 }

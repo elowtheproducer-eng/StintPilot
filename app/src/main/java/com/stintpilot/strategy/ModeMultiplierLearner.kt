@@ -127,8 +127,8 @@ class ModeMultiplierLearner {
         }
     }
 
-    fun loadFromJson(root: JSONObject) {
-        byGame.clear()
+    fun loadFromJson(root: JSONObject, mergeOnly: Boolean = false) {
+        if (!mergeOnly) byGame.clear()
         val keys = root.keys()
         while (keys.hasNext()) {
             val gameId = keys.next()

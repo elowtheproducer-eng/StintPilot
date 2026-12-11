@@ -69,4 +69,60 @@ class VibrationReportTest {
         assertEquals(300, VibrationParser.effectMs(300))
         assertEquals(2000, VibrationParser.effectMs(60000))
     }
+
+    @Test
+    fun mirrorSwapsBodyAndTriggerMotors() {
+        val r = VibrationReport().apply { left = 80; right = 20; leftTrigger = 60; rightTrigger = 10; durationMs = 200 }
+        val normal = RumbleMixer.resolveMotors(r, true, 1f, true, 1f, true, 1f, mirror = false)
+        val mirrored = RumbleMixer.resolveMotors(r, true, 1f, true, 1f, true, 1f, mirror = true)
+        assertEquals(normal.leftBody, mirrored.rightBody)
+        assertEquals(normal.rightBody, mirrored.leftBody)
+        assertEquals(normal.leftTrigger, mirrored.rightTrigger)
+        assertEquals(normal.rightTrigger, mirrored.leftTrigger)
+    }
+
+    @Test
+    fun togglesSilenceOnlyTheirGroup() {
+        val r = VibrationReport().apply { left = 80; right = 40; leftTrigger = 70; rightTrigger = 50; durationMs = 200 }
+        val noMaster = RumbleMixer.resolveMotors(r, false, 1f, true, 1f, true, 1f, false)
+        assertEquals(MotorAmplitudes(0, 0, 0, 0), noMaster)
+
+        val noBody = RumbleMixer.resolveMotors(r, true, 1f, false, 1f, true, 1f, false)
+        assertEquals(0, noBody.leftBody)
+        assertEquals(0, noBody.rightBody)
+        assertTrue(noBody.leftTrigger > 0 && noBody.rightTrigger > 0)
+
+        val noTrig = RumbleMixer.resolveMotors(r, true, 1f, true, 1f, false, 1f, false)
+        assertTrue(noTrig.leftBody > 0 && noTrig.rightBody > 0)
+        assertEquals(0, noTrig.leftTrigger)
+        assertEquals(0, noTrig.rightTrigger)
+    }
+
+    @Test
+    fun mixedBodyAndTriggerBuildsOneWaveformCappedAt255() {
+        val wf = RumbleMixer.buildMotorWaveform(bodyAmp = 180, trigAmp = 140, durationMs = 150, pulseMs = 30)
+        assertTrue(wf.timingsMs.size >= 4)
+        assertEquals(150L, wf.timingsMs.sum())
+        for (a in wf.amplitudes) {
+            assertTrue("Amplitude out of 0..255: $a", a in 0..255)
+        }
+        assertEquals(255, wf.amplitudes[0]) // 180 + 140 capped at 255
+        assertEquals(180, wf.amplitudes[1]) // floor stays at body amplitude
+    }
+
+    @Test
+    fun stickInversionFlipsOnlyChosenAxisAndDefaultsUnchanged() {
+        val def = com.stintpilot.settings.DriftTuning()
+        assertFalse(def.invertLeftX)
+        assertFalse(def.invertLeftY)
+        assertFalse(def.invertRightX)
+        assertFalse(def.invertRightY)
+        assertTrue(def.rumbleBodyEnabled)
+        assertTrue(def.rumbleTriggerEnabled)
+        assertFalse(def.rumbleMirror)
+        assertEquals(30, def.rumbleTriggerPulseMs)
+
+        assertEquals(-0.75f, StickInverter.apply(0.75f, invert = true), 1e-6f)
+        assertEquals(0.75f, StickInverter.apply(0.75f, invert = false), 1e-6f)
+    }
 }

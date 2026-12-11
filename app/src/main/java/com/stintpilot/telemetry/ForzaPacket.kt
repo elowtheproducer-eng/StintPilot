@@ -173,6 +173,9 @@ class ForzaTelemetry {
     @JvmField var f1SessionUid: Long = 0L
     @JvmField var frameId: Int = 0
     @JvmField var f1ParseIssueMask: Int = 0
+    @JvmField var rewindCount: Int = 0
+    @JvmField var f1LastSessionTimeMs: Int = -1
+    @JvmField var f1RewindAckLap: Int = 0
 
     fun clear() {
         raceOn = 0; timestampMs = 0
@@ -192,6 +195,7 @@ class ForzaTelemetry {
         pitStatus = 0; pitStops = 0; lapInvalid = 0
         gameFuelLapsLeft = 0f; tyreCompound = 0; tyreAgeLaps = 0
         netGameFlag = -1; f1SessionUid = 0L; frameId = 0; f1ParseIssueMask = 0
+        rewindCount = 0; f1LastSessionTimeMs = -1; f1RewindAckLap = 0
     }
 
     fun copyFrom(o: ForzaTelemetry) {
@@ -220,6 +224,7 @@ class ForzaTelemetry {
         gameFuelLapsLeft = o.gameFuelLapsLeft; tyreCompound = o.tyreCompound; tyreAgeLaps = o.tyreAgeLaps
         netGameFlag = o.netGameFlag; f1SessionUid = o.f1SessionUid; frameId = o.frameId
         f1ParseIssueMask = o.f1ParseIssueMask
+        rewindCount = o.rewindCount; f1LastSessionTimeMs = o.f1LastSessionTimeMs; f1RewindAckLap = o.f1RewindAckLap
     }
 }
 
@@ -409,6 +414,28 @@ object ForzaPacket {
         }
         val playerIdx = u8(buf, if (format >= 2023) 27 else 22, len).coerceIn(0, F1_MAX_CARS - 1)
 
+        if (format >= 2023) {
+            if (sessionUid != out.f1SessionUid) {
+                out.f1SessionUid = sessionUid
+                out.f1LastSessionTimeMs = -1
+                out.rewindCount = 0
+                out.f1RewindAckLap = 0
+                out.lapNumber = 0
+            } else if (out.f1LastSessionTimeMs >= 0 && out.timestampMs < out.f1LastSessionTimeMs - 1000) {
+                out.rewindCount++
+                out.f1LastSessionTimeMs = out.timestampMs
+            } else if (out.timestampMs > out.f1LastSessionTimeMs) {
+                out.f1LastSessionTimeMs = out.timestampMs
+            }
+        } else {
+            if (out.f1LastSessionTimeMs >= 0 && out.timestampMs < out.f1LastSessionTimeMs - 1000) {
+                out.rewindCount++
+                out.f1LastSessionTimeMs = out.timestampMs
+            } else if (out.timestampMs > out.f1LastSessionTimeMs) {
+                out.f1LastSessionTimeMs = out.timestampMs
+            }
+        }
+
         if (packetId == F1_PACKET_MOTION) {
             val base = headerBytes + playerIdx * F1_MOTION_CAR_BYTES
             if (base + F1_MOTION_CAR_BYTES <= len) {
@@ -527,10 +554,9 @@ object ForzaPacket {
                         out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_LAP_DATA)
                     }
                     val lap = u8(buf, base + 33, len)
-                    if (sessionUid != out.f1SessionUid) {
-                        out.f1SessionUid = sessionUid
-                        out.lapNumber = lap
-                    } else if (lap >= out.lapNumber) {
+                    val rewoundSinceLastLap = out.rewindCount != out.f1RewindAckLap
+                    out.f1RewindAckLap = out.rewindCount
+                    if (lap >= out.lapNumber || rewoundSinceLastLap) {
                         out.lapNumber = lap
                     } else {
                         out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_LAP_DATA)

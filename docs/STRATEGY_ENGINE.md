@@ -89,3 +89,19 @@ Run `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_even
   - `PedalEngine` gates `latDemand` on `isLearned(speed)` (unlearned bins return `0f` instead of dividing by the `8.0` floor), engaging combined-slip caps only above `1.08`.
 - **F1 25 strategy & pit signals:**
   - `GameProfile.F1` sets `hasPitSignals = true`: `StintTracker` triggers new-tire resets on `pitStops` increase or `tyreAgeLaps == 0`, and refuel on fuel rise while `pitStatus != 0` when live F1 25 pit/lap-packet signals are present, falling back to fuel/wear jump detection on older F1 formats.
+
+## Section 8: Static Assist Limits, Per-Game Isolation & F1 25 Baseline
+`BrakeCeiling` and `GripEnvelope` learning are removed in Section 8A (strategy learning in `ModeMultiplierLearner` remains). Assists now use static, per-game and per-`CarCategory` limits in `assist/AssistLimits.kt` (`AssistLimitTable`), with every trim tagged by `TrimCause`.
+
+### F1 25 Settled Baseline (2026-12-11 session log, v2)
+- Session: 415 s, 53,351 rows; `data_age_ok = 1` in 38% (`latency_ms` median 1140, p90 4980); unassisted from t = 145 s.
+- Rear slip: p99 = 0.194 -> F1 wheelspin threshold `0.20` (confirmed over `60 ms` game time).
+- Brake lock: wheel-speed lock `< 0.70 * speed` confirmed over `60 ms` game time (`t.timestampMs`).
+- Spin catch: `beta > 0.15 rad`, `|angVelY| > 0.5 rad/s` (active in degraded `150..400 ms` band with `0.60` throttle floor).
+- Lateral acceleration p99.5 by speed band (10–30 m/s: `25`, 30–50 m/s: `38`, 50–70 m/s: `37–42 m/s^2`); defaults `27 / 41 / 45 m/s^2`, lateral limiter off by default.
+- Rewinds recorded (same `sessionUID`): #1 (2.9 s silence, `sessionTime` 100.584 -> 85.983, frame 6474 -> 5591, lap 2 -> 2, dist 5728.7 -> 4778.7), #2 (2.6 s silence, 88.725 -> 85.983, frame 5755 -> 5586, lap 2 -> 2, dist 4867.7 -> 4778.7), #3 (6.6 s silence, 297.086 -> 291.150, frame 18453 -> 18093, lap 5 -> 4, lap_time 3.149 -> 66.225, dist 17555.3 -> 17099.5). Normal UDP reorder max `-17 ms`.
+- `input_health` baseline: `ticks` median 218/s (p5 = 201); `max_gap_ms` median 18 (91% < 30, p99 = 42, max = 60).
+
+### Per-Game Isolation (8B)
+- `AssistLimitTable` is keyed strictly by `(GameKind, CarCategory)`. `GameKind.UNKNOWN` passes pedals through unchanged.
+- F1 never falls back to Forza or DiRT defaults; missing F1 wheel data passes through. Switching `latest.game` resets `PedalEngine`, `LatencyEstimator`, `AssistController`, `StickShaper`, and trim counters.
