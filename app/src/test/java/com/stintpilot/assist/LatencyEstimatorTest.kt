@@ -354,8 +354,8 @@ class LatencyEstimatorTest {
             speed = 50f
             wheelSpeedRL = 80f
             wheelSpeedRR = 80f
-            wheelSlipRL = 0.40f
-            wheelSlipRR = 0.40f
+            ratioRL = 0.40f
+            ratioRR = 0.40f
         }
         eng.tick(
             rawBrake = 0f,

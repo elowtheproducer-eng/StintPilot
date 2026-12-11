@@ -22,7 +22,7 @@ class ProfileBackupTest {
         src.learner.recordLap(
             "f1",
             StrategyMode.PUSH,
-            LapSummary(1, 80f, 5000f, 3.0f, 0.05f, 0.05f, fuelClean = true, tireClean = true, counted = true)
+            LapSummary(1, 80f, 5000f, 3.0f, 0.05f, fuelClean = true, tireClean = true, counted = true)
         )
         val ctrl = JSONObject().put("activePresetId", "f1").put("autoSwitchProfiles", true)
 

@@ -145,7 +145,7 @@ class StintTrackerTest {
         sim.t.curLapS = 0f; tr.update(sim.t)
         sim.driveLaps(3.5f, wearFn = ::wear)
         val validFuelBefore = tr.validFuelLaps
-        val validWearBefore = tr.validWearLaps
+        val validWearBefore = tr.validTireLaps
         assertTrue(validFuelBefore >= 2)
         assertTrue(validWearBefore >= 2)
 
@@ -159,6 +159,6 @@ class StintTrackerTest {
         assertTrue(events.any { it.contains("rewind_detected") })
         assertFalse(events.any { it.contains("session restart") })
         assertEquals(validFuelBefore, tr.validFuelLaps)
-        assertEquals(validWearBefore, tr.validWearLaps)
+        assertEquals(validWearBefore, tr.validTireLaps)
     }
 }
