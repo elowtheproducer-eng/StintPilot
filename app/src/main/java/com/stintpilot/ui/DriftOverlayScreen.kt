@@ -101,7 +101,8 @@ fun DriftOverlayScreen(
     telemetryLogger: TelemetryLogger,
     onTelemetryPortChanged: (Int, String) -> Unit,
     onRecordToggle: (Boolean) -> Unit,
-    onSelfTest: () -> Unit
+    onSelfTest: () -> Unit,
+    rumbleOutput: com.stintpilot.input.RumbleOutput? = null
 ) {
     var wheelVal by remember { mutableFloatStateOf(0f) }
     var outVal by remember { mutableFloatStateOf(0f) }
