@@ -818,7 +818,11 @@ class PedalEngine {
             brakeTrimCause = TrimCause.NONE
         }
 
-        val peakScaledThrottle = min(inThrottle, effThrottleCap) * shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+        val rawThrPeak = shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+        val drivenSlipNow = max(t.ratioRL, t.ratioRR)
+        // Clean straight: mild modes (e.g. Tire Save) must not nerf top speed.
+        val effThrPeak = if (isStraight && drivenSlipNow < 0.08f && rawThrPeak >= 0.93f) 1.0f else rawThrPeak
+        val peakScaledThrottle = min(inThrottle, effThrottleCap) * effThrPeak
         val ramp = shaping.throttleRampPerSec
         shapedThrottle = if (ramp > 0f && peakScaledThrottle > shapedThrottle) {
             min(peakScaledThrottle, shapedThrottle + ramp * dt)
