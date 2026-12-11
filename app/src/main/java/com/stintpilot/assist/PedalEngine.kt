@@ -292,8 +292,8 @@ class PedalEngine {
         }
         val effThrottleCap = (1f - (1f - throttleCap) * tScale).coerceIn(0.60f, 1f)
         val rawThrPeak = shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
-        val rearSlipMax = max(t.ratioRL, t.ratioRR)
-        val effThrPeak = if (isStraight && !isUndersteer && rearSlipMax < 0.08f && rawThrPeak >= 0.93f) 1.0f else rawThrPeak
+        // Degraded mode: telemetry is stale, so no straight/understeer inference — use the raw peak.
+        val effThrPeak = rawThrPeak
         val peakScaledThrottle = min(inThrottle, effThrottleCap) * effThrPeak
         val ramp = shaping.throttleRampPerSec
         shapedThrottle = if (ramp > 0f && peakScaledThrottle > shapedThrottle) {

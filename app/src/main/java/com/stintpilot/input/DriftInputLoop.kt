@@ -416,7 +416,7 @@ class DriftInputLoop(
                     spinDetected = if (pedalEngine.spinDetected) 1 else 0,
                     understeerDetected = if (pedalEngine.understeerDetected) 1 else 0,
                     trailBraking = if (pedalEngine.trailBraking) 1 else 0,
-                    steerAssistOn = if (steerAssistOn) 1 else 0,
+                    steerAssistOn = 0, // steering assist removed; stick passes through
                     latencyMs = latencyEstimator.latencyMs,
                     queueGrowthMs = latencyEstimator.queueGrowthMs,
                     dataAgeOk = if (latencyEstimator.dataAgeOk) 1 else 0,
