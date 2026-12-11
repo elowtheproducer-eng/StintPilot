@@ -66,6 +66,11 @@ class NullFrameLogic {
 class NullVideoDecoder(
     private val logic: NullFrameLogic = NullFrameLogic()
 ) : VideoDecoder {
+    companion object {
+        private val NOOP_RELEASE = Runnable {}
+    }
+
+    @Volatile
     private var callback: VideoDecoder.Callback? = null
 
     override fun initDecode(settings: VideoDecoder.Settings, callback: VideoDecoder.Callback): VideoCodecStatus {
@@ -75,6 +80,7 @@ class NullVideoDecoder(
     }
 
     override fun decode(frame: EncodedImage, info: VideoDecoder.DecodeInfo): VideoCodecStatus {
+        if (logic.released) return VideoCodecStatus.OK
         val ts = logic.onDecode(frame.captureTimeNs)
         val cb = callback ?: return VideoCodecStatus.OK
         val buf = JavaI420Buffer.wrap(
@@ -86,7 +92,7 @@ class NullVideoDecoder(
             NullFrameLogic.CHROMA_WIDTH,
             logic.vPlane.duplicate(),
             NullFrameLogic.CHROMA_WIDTH,
-            null
+            NOOP_RELEASE
         )
         val outFrame = VideoFrame(buf, 0, ts)
         cb.onDecodedFrame(outFrame, null, null)

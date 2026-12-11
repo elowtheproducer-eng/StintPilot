@@ -449,4 +449,38 @@ class LatencyEstimatorTest {
         assertTrue("Expected 600..800 ms, got ${est.latencyMs}", est.latencyMs in 600..800)
         assertFalse(est.dataAgeOk)
     }
+
+    @Test
+    fun f1Simulation54FpsClockSlowdownDoesNotPauseAssists() {
+        val est = LatencyEstimator()
+        // Reproduces F1 25 race start where 60 Hz packets arrive live (~16-18 ms apart)
+        // while gameTimeMs advances at ~54.4 fps (~90 ms/s slower than real time).
+        var gameMs = 100
+        for (tMs in 0..16000 step 16) {
+            est.onPacket(tMs * 1_000_000L, gameMs, 0f, 0f, 1)
+            assertTrue("54 fps simulation pacing at ${tMs}ms should not pause (qg=${est.queueGrowthMs})", est.dataAgeOk)
+            gameMs += if (tMs % 160 == 0) 14 else 15 // ~0.91x real-time simulation rate
+        }
+        assertTrue("Expected queueGrowthMs < 80, got ${est.queueGrowthMs}", est.queueGrowthMs < 80)
+    }
+
+    @Test
+    fun raceStartHitchRecoversAfterSteadyLiveDelivery() {
+        val est = LatencyEstimator()
+        est.onPacket(1_000_000_000L, 100, 0f, 0f, 1)
+        assertTrue(est.dataAgeOk)
+
+        // 600 ms race-start hitch: arrival jumps 650 ms while gameTimeMs advances 50 ms
+        est.onPacket(1_650_000_000L, 150, 0f, 0f, 1)
+        assertEquals(600, est.queueGrowthMs)
+        assertFalse(est.dataAgeOk)
+
+        // Followed by 5 seconds of steady 60 Hz live packets (even at ~55 fps game clock) -> must recover
+        var gameMs = 165
+        for (tMs in 1666..7000 step 16) {
+            est.onPacket(tMs * 1_000_000L, gameMs, 0f, 0f, 1)
+            gameMs += 15
+        }
+        assertTrue("Expected recovery after steady live stream, qg=${est.queueGrowthMs}", est.dataAgeOk)
+    }
 }

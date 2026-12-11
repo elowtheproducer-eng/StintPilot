@@ -31,6 +31,8 @@ what changed versus the original request: **docs/DESIGN_NOTES.md**.
 
 - **Section 8 (Static Limits, Per-Game Isolation, Rewind, Media Diet, Rumble & Backup):** Static per-game/per-category `AssistLimits` (`log_version=3`, `TrimCause`), F1 rewind handling (`ForzaPacket`/`StintTracker`/`LatencyEstimator`), zero-alloc `TelemetryReceiver` drain, `mediaDiet` (level 0/1/2 ladder, `NullVideoDecoder`, Opus min), 4-motor trigger-to-body rumble + stick inversions, and SAF `ProfileBackup` export/restore/reset with 5 auto-backups.
 
+- **Section 8 Fixes:** `PeerManager`/`NullVideoDecoder` safe `PeerConnection` disposal & `lifecycleLock`, `LatencyEstimator` 54 fps sim-clock drift & hitch recovery, and 2-column `GameProfileDialog` + `+ New` preset button.
+
 ## Building & Contributing
 - GitHub Actions (`.github/workflows/build.yml`): native host tests, JVM unit tests, debug APK (`stintpilot-debug-apk`).
 - **Never** run local build, compile, or test-runner commands (`./gradlew`, `kotlinc`, `mvn`) in the terminal; push to GitHub Actions and bring CI logs back if anything fails.

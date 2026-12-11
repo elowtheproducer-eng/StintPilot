@@ -316,10 +316,14 @@ private fun GameProfileDialog(hub: StintHub, onDismiss: () -> Unit) {
         title = { Text("Game Profiles & Learned Modes") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    GameProfiles.all.forEach { gp ->
-                        TextButton(onClick = { selectedId = gp.id; msg = "" }) {
-                            Text(if (gp.id == selectedId) "● ${gp.name}" else gp.name)
+                GameProfiles.all.chunked(2).forEach { rowGames ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        rowGames.forEach { gp ->
+                            FilterChip(
+                                selected = gp.id == selectedId,
+                                onClick = { selectedId = gp.id; msg = "" },
+                                label = { Text(gp.name, maxLines = 1) }
+                            )
                         }
                     }
                 }
@@ -720,6 +724,16 @@ private fun SettingsAndProfilesDialog(
                         tick++
                         statusMsg = "Saved profile."
                     }) { Text("Save") }
+                    OutlinedButton(onClick = {
+                        val newName = if (nameText.isBlank() || nameText.trim() == active.name) {
+                            "Profile ${presets.size + 1}"
+                        } else {
+                            nameText
+                        }
+                        val created = DriftSettings.copyActivePreset(newName, boundKind)
+                        tick++
+                        statusMsg = "Added ${created.name}"
+                    }) { Text("+ New") }
                     OutlinedButton(onClick = {
                         val copyName = if (nameText.trim() == active.name) "${active.name} Copy" else nameText
                         val created = DriftSettings.copyActivePreset(copyName, boundKind)

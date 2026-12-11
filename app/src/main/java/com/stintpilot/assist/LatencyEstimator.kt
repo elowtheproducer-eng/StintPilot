@@ -34,7 +34,9 @@ class LatencyEstimator {
         const val PACKET_BREAK_NS = 5_000_000_000L // 5 s gap resets baseline
         const val GAME_PAUSE_HOLD_NS = 250_000_000L // 250 ms stalled gameTimeMs = paused/menu
         const val DRIFT_GROWTH_CAP_MS = 80L
-        const val DRIFT_DIVISOR = 2000L // max 0.5 ms/s upward baseline drift
+        const val DRIFT_DIVISOR = 8L // max 125 ms/s upward baseline drift (covers ~52-60 fps sim-clock pacing)
+        const val STEADY_ARRIVAL_MAX_NS = 120_000_000L
+        const val STEADY_GAP_STEP_MAX_MS = 40L
         const val LATE_HIGH_MS = 150
         const val LATE_LOW_MS = 100
         const val RECOVERY_HOLD_NS = 2_000_000_000L // 2 s under LATE_LOW_MS to unpause
@@ -85,6 +87,11 @@ class LatencyEstimator {
     private var lastGameTimeAdvanceNs = 0L
     private var lastDriftAdjustNs = 0L
     private var driftAccumNs = 0L
+    private var steadyStartNs = 0L
+    private var steadyStartGapMs = 0L
+    private var prevGapMs = 0L
+    private var hasPrevGap = false
+    private var prevClockArrivalNs = 0L
     private var clockTrusted = true
 
     // Hysteresis state for dataAgeOk
@@ -146,6 +153,11 @@ class LatencyEstimator {
         lastGameTimeAdvanceNs = 0L
         lastDriftAdjustNs = 0L
         driftAccumNs = 0L
+        steadyStartNs = 0L
+        steadyStartGapMs = 0L
+        prevGapMs = 0L
+        hasPrevGap = false
+        prevClockArrivalNs = 0L
     }
 
     private fun sentSlot(bin: Long): Int {
@@ -216,6 +228,9 @@ class LatencyEstimator {
             clockTrusted = false
             hasMinClockGap = false
             driftAccumNs = 0L
+            steadyStartNs = 0L
+            hasPrevGap = false
+            prevClockArrivalNs = 0L
             lastGameTimeAdvanceNs = arrivalNs
             lastDriftAdjustNs = arrivalNs
             lastGameTimeMs = gameTimeMs
@@ -304,6 +319,8 @@ class LatencyEstimator {
                     hasMinClockGap = true
                     lastDriftAdjustNs = arrivalNs
                     driftAccumNs = 0L
+                    steadyStartNs = 0L
+                    queueGrowthMs = 0
                 } else {
                     val rawGrowth = (gapMs - minClockGapMs).coerceAtLeast(0L)
                     if (rawGrowth < DRIFT_GROWTH_CAP_MS && lastDriftAdjustNs != 0L) {
@@ -313,12 +330,37 @@ class LatencyEstimator {
                             minClockGapMs++
                             driftAccumNs -= 1_000_000L
                         }
+                        steadyStartNs = 0L
                     } else {
                         driftAccumNs = 0L
+                        val steadyPacket = prevClockArrivalNs != 0L &&
+                            (arrivalNs - prevClockArrivalNs) <= STEADY_ARRIVAL_MAX_NS &&
+                            hasPrevGap &&
+                            abs(gapMs - prevGapMs) <= STEADY_GAP_STEP_MAX_MS
+                        if (steadyPacket) {
+                            if (steadyStartNs == 0L) {
+                                steadyStartNs = arrivalNs
+                                steadyStartGapMs = gapMs
+                            } else if (arrivalNs - steadyStartNs >= RECOVERY_HOLD_NS) {
+                                val steadyElapsedMs = ((arrivalNs - steadyStartNs) / 1_000_000L).coerceAtLeast(1L)
+                                val steadyDriftMs = gapMs - steadyStartGapMs
+                                if (steadyDriftMs <= (steadyElapsedMs / DRIFT_DIVISOR) + STEADY_GAP_STEP_MAX_MS &&
+                                    (latencyMs < 0 || latencyMs < LATE_LOW_MS)
+                                ) {
+                                    minClockGapMs = gapMs
+                                    steadyStartNs = 0L
+                                }
+                            }
+                        } else {
+                            steadyStartNs = 0L
+                        }
                     }
                     lastDriftAdjustNs = arrivalNs
                     queueGrowthMs = (gapMs - minClockGapMs).coerceAtLeast(0L).toInt()
                 }
+                prevGapMs = gapMs
+                hasPrevGap = true
+                prevClockArrivalNs = arrivalNs
                 lastGameTimeMs = gameTimeMs
             }
         }

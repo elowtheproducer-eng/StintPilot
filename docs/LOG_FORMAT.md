@@ -32,3 +32,5 @@ Analyze recorded sessions (v1, v2, and v3) with `python tools/analyze_log.py sti
 `latency_ms > 150` for more than 10% of the session), followed by a per-lap summary table.
 
 Section 8 analyzer additions: rejects mixed or unknown-game logs, prints per-lap trim cause counts and wheelspin p99 limit suggestion (>= 500 moving rows), and reports 10 s link-health windows (`rows/s`, p99 gap, offset growth, echo lag, `data_age_ok` share) excluding rewind windows.
+
+Note: In F1 25 race-start logs where simulation time advances at ~54 fps (~90 ms/s slower than wall clock), `queue_growth_ms` now tracks simulation-clock drift up to 125 ms/s and re-anchors after 2 s of steady live packets.

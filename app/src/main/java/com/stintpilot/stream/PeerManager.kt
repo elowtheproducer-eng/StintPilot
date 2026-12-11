@@ -51,6 +51,11 @@ class PeerManager(
     private val onInputOpen: () -> Unit = {},
     private val isDrivingProvider: () -> Boolean = { false }
 ) {
+    companion object {
+        private val webrtcInitialized = AtomicBoolean(false)
+    }
+
+    private val lifecycleLock = Any()
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var prewarmedDietDecoder: Boolean? = null
@@ -83,18 +88,23 @@ class PeerManager(
     val activeMediaLevel: Int
         get() = levelController.activeLevel
 
-    fun prewarm(useDietDecoder: Boolean = DriftSettings.mediaDiet) {
+    fun prewarm(useDietDecoder: Boolean = DriftSettings.mediaDiet) = synchronized(lifecycleLock) {
         if (factory != null && prewarmedDietDecoder == useDietDecoder) return
         if (factory != null) {
+            runCatching { peerConnection?.close() }
+            runCatching { peerConnection?.dispose() }
+            peerConnection = null
             runCatching { factory?.dispose() }
             factory = null
         }
         val appCtx = context.applicationContext
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(appCtx)
-                .setFieldTrials(SignalingClient.buildFieldTrials(0))
-                .createInitializationOptions()
-        )
+        if (webrtcInitialized.compareAndSet(false, true)) {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(appCtx)
+                    .setFieldTrials(SignalingClient.buildFieldTrials(0))
+                    .createInitializationOptions()
+            )
+        }
         val egl = eglBase ?: EglBase.create().also { eglBase = it }
         val adm = AudioSetup.createAudioDeviceModule(appCtx)
         if (useDietDecoder) {
@@ -115,7 +125,7 @@ class PeerManager(
         Diag.log("PeerManager: PeerConnectionFactory pre-warmed (dietDecoder=$useDietDecoder)")
     }
 
-    fun start(source: StreamSource, keepaliveSec: Int = 12) {
+    fun start(source: StreamSource, keepaliveSec: Int = 12) = synchronized(lifecycleLock) {
         if (!started.compareAndSet(false, true)) return
         val initialLevel = if (!DriftSettings.mediaDiet) 2 else DriftSettings.getConsoleMediaLevel(consoleId)
         levelController = MediaLevelController(initialLevel, DriftSettings.mediaDiet)
@@ -124,7 +134,7 @@ class PeerManager(
     }
 
     /** Drops one media level (e.g. 0 -> 1) on user tap and reconnects without altering auto-fallback. */
-    fun restartWithMediaLevel(newLevel: Int) {
+    fun restartWithMediaLevel(newLevel: Int) = synchronized(lifecycleLock) {
         val source = activeSource ?: return
         val clamped = newLevel.coerceIn(0, 2)
         if (consoleId.isNotBlank() && DriftSettings.mediaDiet) {
@@ -214,7 +224,7 @@ class PeerManager(
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                 val track = receiver?.track() ?: return
                 if (track is AudioTrack) {
-                    if (levelController.activeLevel <= 1 || DriftSettings.mediaDiet) {
+                    if (levelController.activeLevel <= 1) {
                         runCatching {
                             track.setVolume(0.0)
                             track.setEnabled(false)
@@ -515,9 +525,12 @@ class PeerManager(
                         DriftSettings.setConsoleMediaLevel(consoleId, nextLevel)
                     }
                     Thread {
-                        stopInternal(stopRemoteSession = false)
-                        if (started.compareAndSet(false, true)) {
-                            startInternal(source, activeKeepaliveSec)
+                        synchronized(lifecycleLock) {
+                            if (!started.get()) return@synchronized
+                            stopInternal(stopRemoteSession = false)
+                            if (started.compareAndSet(false, true)) {
+                                startInternal(source, activeKeepaliveSec)
+                            }
                         }
                     }.start()
                     return@scheduleWithFixedDelay
@@ -586,7 +599,7 @@ class PeerManager(
         }, 1L, 1L, TimeUnit.SECONDS)
     }
 
-    fun stop() {
+    fun stop() = synchronized(lifecycleLock) {
         stopInternal(stopRemoteSession = true)
     }
 
@@ -603,6 +616,7 @@ class PeerManager(
         runCatching { inputChannel?.close() }
         runCatching { messageChannel?.close() }
         runCatching { peerConnection?.close() }
+        runCatching { peerConnection?.dispose() }
         peerConnection = null
         controlChannel = null
         inputChannel = null
@@ -611,8 +625,8 @@ class PeerManager(
         NetTuner.reset()
     }
 
-    fun releaseFactory() {
-        stop()
+    fun releaseFactory() = synchronized(lifecycleLock) {
+        stopInternal(stopRemoteSession = true)
         runCatching { factory?.dispose() }
         factory = null
         prewarmedDietDecoder = null

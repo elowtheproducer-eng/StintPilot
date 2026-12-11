@@ -105,6 +105,11 @@
 - [x] **8D Controller vibration, trigger rumble & stick inversion:** `RumbleOutput` diagnostics (`vibratorIds.size`, device name, `hasVibrator`, 1-motor disable), `RumbleMixer` trigger-to-body 20..120 ms (default 30 ms) waveform + combined per-motor mixing (0..255), `DriftSettings` rumble & stick invert fields (`invertLeftX/Y`, `invertRightX/Y`), "Test rumble" UI buttons, stick inversion in `DriftInputLoop` before `PedalEngine`/steering/`submitAndPump`, post-inversion `pad_lx` logging, hardware limits in `DESIGN_NOTES.md`, and `VibrationReportTest`
 - [x] **8E Save, backup, restore & reset:** Pure-Kotlin `ProfileBackup` JSON envelope (`format: "stintpilot-backup"`, `schema: 1`) with SAF `ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`, preview + per-section Replace/Merge, 5-file auto-backup in app storage, confirmation-gated reset buttons, atomic temp-file-then-rename off `drift-input`, and `ProfileBackupTest`
 
+- [x] **Section 8 bug fixes (Media Diet crash, LatencyEstimator 54 fps drift, GameProfileDialog layout):**
+  - `PeerManager` & `NullVideoDecoder`: serialized `PeerConnection` lifecycle with `lifecycleLock`, disposed `PeerConnection` before `PeerConnectionFactory.dispose()`, guarded one-time `PeerConnectionFactory.initialize(...)`, fixed L2 audio unmute, and added non-null `NOOP_RELEASE` + release guard in `NullVideoDecoder`.
+  - `LatencyEstimator`: raised `DRIFT_DIVISOR` to `8L` (125 ms/s) to absorb 52–60 fps game-clock pacing (verified against 2026-12-11 F1 25 log where `sessionTime` ran at ~54.4 fps), and added 2 s steady-stream re-anchor recovery after race-start hitches; added unit tests in `LatencyEstimatorTest`.
+  - `StintControls`: replaced overflowing single `Row` in `GameProfileDialog` with a 2-column `FilterChip` grid so all 4 games (`Forza Motorsport`, `Forza Horizon`, `EA F1`, `DiRT / WRC / GRID`) are visible, and added an explicit `+ New` button in `SettingsAndProfilesDialog`.
+
 ## Remaining
 - [ ] **CI compile & test verification:** Per the repo rule, no local Gradle/kotlinc builds or tests were run; GitHub Actions CI run is unverified until pushed.
 
