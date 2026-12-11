@@ -45,7 +45,7 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 - Bank lives in a user-selected folder, independent of app version/package storage (a v1 bank works in v9).
   On select/load, scan against this version's manifest (`VoiceLines`) and offer to generate only missing lines.
 - No drift recorder: this app is not for drifting.
-- Label every zip by section: `StintPilot-section<N>.zip` (Sections 1–8 are complete).
+- Label every zip by section: `StintPilot-section<N>.zip` (Sections 1–9 are complete).
 
 ## Race HUD (Section 5)
 - `RaceHud` (top-left forecast card, top-right single-player switch and Pedal assist toggle, bottom three large mode cards).
@@ -72,3 +72,10 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 - **8D Controller I/O:** `RumbleOutput` logs `vibratorIds.size`, device name, and `hasVibrator`; `RumbleMixer` translates trigger rumble to 20–120 ms (default 30 ms) pulses and builds one combined waveform per motor (0..255); `DriftSettings` persists body/trigger toggles, strengths, pulse width, mirror, and stick inversions (`invertLeftX/Y`, `invertRightX/Y`) applied before `PedalEngine`, steering assist, and `submitAndPump` (post-inversion `pad_lx` logged).
 - **8E Backup, Restore & Reset:** Pure-Kotlin `ProfileBackup` JSON envelope (`format: "stintpilot-backup"`, `schema: 1`) with SAF export/import (`ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`), preview + per-section Replace/Merge, 5-slot automatic backups in app storage, and confirmation-gated reset buttons, all off `drift-input` using temp-file-then-rename.
 - **Section 8 Fixes:** `PeerManager`/`NullVideoDecoder` lifecycle & disposal safety for Media Diet, `LatencyEstimator` 125 ms/s sim-clock drift + steady-stream hitch recovery, and 2-column `GameProfileDialog` selector + `+ New` preset button in `StintControls`.
+
+## Section 9 — Surgical Pedal Engine & Drift Steering Removal (Back to Original Intent)
+- **Proportional F1 brake modulation (`PedalEngine.tickF1`):** Replaced the blunt flat 50% lock chop with wheel-speed-depth-proportional relief (`0.25..1.0` based on how far below `lockWheelSpeedRatio` the wheel dropped) and faster `8.0/s` release (`AssistLimits.F1_DEFAULT`).
+- **F1 trail-braking & understeer awareness:** Enabled `trailBraking` and `understeerDetected` in `tickF1` using F1 MotionEx `slipFL..RR`, `accX`, and `steer`, applying surgical `BRAKE_UNDERSTEER` (5%–18% bleed) and `THR_UNDERSTEER` (5%–22% lift) trims on front washout.
+- **Proportional F1 spin catch:** Replaced the binary 60% F1 spin-catch throttle cut with severity-scaled cuts (`0.25..1.0` based on `beta` excess + `betaDot`) and faster straight-line throttle recovery (`14.0/s`).
+- **Load-aware `Tire Save` (no straight-line training wheels):** `TIRE_SAVE` no longer caps clean straight-line throttle at 96% (allows `1.00f` on straights, keeping `0.96f` in corners/traction zones) and blends `brakePeakMult` toward `1.00f` above `55 m/s` on high-downforce `FORMULA`/`PROTOTYPE` cars.
+- **Drift steering retired from runtime:** Removed `AssistController`, `StickShaper`, and the `Steering Assist` UI toggle from `DriftInputLoop.kt` and `StintControls.kt` so steering is 100% raw passthrough after stick inversion.

@@ -68,7 +68,7 @@ class AssistLimitsTest {
     }
 
     @Test
-    fun f1NeverFiresBrakeSpinBrakeUndersteerOrThrUndersteer() {
+    fun f1NeverFiresBrakeSpinAndDetectsUndersteerOnFrontWashout() {
         val table = AssistLimitTable()
         val eng = PedalEngine()
         val t = f1Tel(45f).apply {
@@ -83,13 +83,24 @@ class AssistLimitsTest {
             t.vx = 5f + i * 0.5f
             eng.tick(0.90f, 0f, 0.8f, 0.016f, t, true, true, category = CarCategory.FORMULA, limitsTable = table)
             assertFalse(eng.brakeTrimCause == TrimCause.BRAKE_SPIN)
-            assertFalse(eng.brakeTrimCause == TrimCause.BRAKE_UNDERSTEER)
         }
+        assertEquals(TrimCause.BRAKE_UNDERSTEER, eng.brakeTrimCause)
+
         eng.reset()
         t.vx = 0f; t.angVelY = 0f
         for (i in 1..10) {
             t.seq = 100L + i
             t.timestampMs = 2000 + i * 16
+            eng.tick(0f, 1.0f, 0.8f, 0.016f, t, true, true, category = CarCategory.FORMULA, limitsTable = table)
+        }
+        assertEquals(TrimCause.THR_UNDERSTEER, eng.throttleTrimCause)
+
+        // Clean balanced cornering does not trigger understeer trim
+        eng.reset()
+        t.slipRL = 0.58f; t.slipRR = 0.58f
+        for (i in 1..10) {
+            t.seq = 200L + i
+            t.timestampMs = 3000 + i * 16
             eng.tick(0f, 1.0f, 0.8f, 0.016f, t, true, true, category = CarCategory.FORMULA, limitsTable = table)
             assertFalse(eng.throttleTrimCause == TrimCause.THR_UNDERSTEER)
         }

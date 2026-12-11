@@ -1,13 +1,11 @@
 package com.stintpilot.input
 
 import android.os.Process
-import com.stintpilot.assist.AssistController
 import com.stintpilot.assist.AssistLimitTable
 import com.stintpilot.assist.TrimCause
 import com.stintpilot.assist.LatencyEstimator
 import com.stintpilot.assist.PedalEngine
 import com.stintpilot.assist.PedalShaping
-import com.stintpilot.assist.StickShaper
 import com.stintpilot.settings.DriftSettings
 import com.stintpilot.settings.DriftTuning
 import com.stintpilot.settings.SteeringStick
@@ -24,8 +22,6 @@ import com.stintpilot.telemetry.ForzaTelemetry
 import com.stintpilot.telemetry.TelemetryReceiver
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
-import kotlin.math.abs
-import kotlin.math.sign
 
 /** Preallocated mode shaping cache (Section 7C): refreshes only when [DriftTuning] instance changes. */
 internal class PedalShapingCache {
@@ -92,9 +88,7 @@ class DriftInputLoop(
 
     val pedalEngine = PedalEngine()
     val latencyEstimator = LatencyEstimator()
-    val assistController = AssistController()
-    private val stickShaper = StickShaper()
-    private var wasSteerAssistOn = false
+
 
     val stintTracker = StintTracker(
         profileResolver = { kind -> profileStore?.effectiveProfile(kind) ?: GameProfiles.forKind(kind) }
@@ -136,11 +130,8 @@ class DriftInputLoop(
         sentState.clear()
         pedalEngine.reset()
         latencyEstimator.reset()
-        assistController.reset()
-        stickShaper.reset()
         trimCounts.fill(0)
         lastTelemetryGame = com.stintpilot.telemetry.GameKind.UNKNOWN
-        wasSteerAssistOn = false
         lastStintSeq = -1L
         lastLatencySeq = -1L
         lastPausedLate = false
@@ -219,8 +210,6 @@ class DriftInputLoop(
                 if (lastTelemetryGame != com.stintpilot.telemetry.GameKind.UNKNOWN) {
                     pedalEngine.reset()
                     latencyEstimator.reset()
-                    assistController.reset()
-                    stickShaper.reset()
                     trimCounts.fill(0)
                 }
                 lastTelemetryGame = latestTelemetry.game
@@ -248,31 +237,7 @@ class DriftInputLoop(
                 assistCfg.carCategory,
                 latestTelemetry?.game ?: stintHub.activeGameKind
             )
-            val steerAssistOn = spAllowed && assistCfg.steeringAssistEnabled && latencyEstimator.dataAgeOk
-            val outSteerX = if (steerAssistOn) {
-                val absSteer = abs(rawSteerX)
-                val dzStick = if (absSteer <= tuning.stickDeadzone) 0f else {
-                    ((absSteer - tuning.stickDeadzone) / (1f - tuning.stickDeadzone)).coerceIn(0f, 1f) * sign(rawSteerX)
-                }
-                if (!wasSteerAssistOn) {
-                    stickShaper.reset(dzStick)
-                    assistController.reset(dzStick)
-                }
-                val shaped = stickShaper.process(dzStick, dtSec, assistCfg.smoothness)
-                assistController.tick(
-                    stickIn = dzStick,
-                    shaped = shaped,
-                    flick = stickShaper.flickThisTick,
-                    nowNs = nowNs,
-                    dtSec = dtSec,
-                    t = latestTelemetry,
-                    tuning = assistCfg,
-                    maxLock = tuning.maxLock
-                ).coerceIn(-1f, 1f)
-            } else {
-                rawSteerX
-            }
-            wasSteerAssistOn = steerAssistOn
+            val outSteerX = rawSteerX
 
             val outBrake = (pedalEngine.brakeOut / assistCfg.brakeOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)
             val outThrottle = (pedalEngine.throttleOut / assistCfg.throttleOutputMax.coerceIn(0.50f, 1.00f)).coerceIn(0f, 1f)

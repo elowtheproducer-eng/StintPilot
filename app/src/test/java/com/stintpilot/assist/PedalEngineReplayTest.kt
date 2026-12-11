@@ -87,20 +87,20 @@ class PedalEngineReplayTest {
         }
         assertTrue(lockAt98868)
 
-        // 3. brake_full: no BRAKE_LOCK before 187243; BRAKE_LOCK at 187243 with brakeOut = 0.50
+        // 3. brake_full: no BRAKE_LOCK before 187243; proportional BRAKE_LOCK at 187243 (~0.765 for wheelRatio=0.556)
         var fullAt187243 = false
         runSegment("brake_full") { ms, eng ->
             if (ms < 187243) {
                 assertFalse("BRAKE_LOCK fired too early at $ms", eng.brakeTrimCause == TrimCause.BRAKE_LOCK)
             } else if (ms == 187243) {
                 assertEquals(TrimCause.BRAKE_LOCK, eng.brakeTrimCause)
-                assertEquals(0.50f, eng.brakeOut, 1e-3f)
+                assertEquals(0.765f, eng.brakeOut, 0.02f)
                 fullAt187243 = true
             }
         }
         assertTrue(fullAt187243)
 
-        // 4. slide: THR_WHEELSPIN first at 147909; THR_SPIN first at 148059 with throttleOut = 0.40
+        // 4. slide: THR_WHEELSPIN first at 147909; proportional THR_SPIN catch at 148059
         var firstWsMs = -1
         var firstSpinMs = -1
         var spinThrottleOut = -1f
@@ -115,7 +115,7 @@ class PedalEngineReplayTest {
         }
         assertEquals(147909, firstWsMs)
         assertEquals(148059, firstSpinMs)
-        assertEquals(0.40f, spinThrottleOut, 1e-3f)
+        assertTrue("Expected proportional spin catch 0.55..0.90, got $spinThrottleOut", spinThrottleOut in 0.55f..0.90f)
     }
 
     @Test

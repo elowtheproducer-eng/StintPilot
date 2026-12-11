@@ -228,7 +228,7 @@ class PedalEngine {
         }
 
         if (isF1) {
-            tickF1(inBrake, inThrottle, dt, t, limits, s, bScale, tScale, shaping)
+            tickF1(inBrake, inThrottle, rawSteer, dt, t, effCat, limits, s, bScale, tScale, shaping)
         } else {
             tickLegacy(inBrake, inThrottle, rawSteer, dt, t, effCat, limits, s, bScale, tScale, shaping)
         }
@@ -291,7 +291,10 @@ class PedalEngine {
             throttleCap += (targetThrottleCap - throttleCap) * min(1f, tRate * dt)
         }
         val effThrottleCap = (1f - (1f - throttleCap) * tScale).coerceIn(0.60f, 1f)
-        val peakScaledThrottle = min(inThrottle, effThrottleCap) * shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+        val rawThrPeak = shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+        val rearSlipMax = max(t.ratioRL, t.ratioRR)
+        val effThrPeak = if (isStraight && !isUndersteer && rearSlipMax < 0.08f && rawThrPeak >= 0.93f) 1.0f else rawThrPeak
+        val peakScaledThrottle = min(inThrottle, effThrottleCap) * effThrPeak
         val ramp = shaping.throttleRampPerSec
         shapedThrottle = if (ramp > 0f && peakScaledThrottle > shapedThrottle) {
             min(peakScaledThrottle, shapedThrottle + ramp * dt)
@@ -307,8 +310,10 @@ class PedalEngine {
     private fun tickF1(
         inBrake: Float,
         inThrottle: Float,
+        rawSteer: Float,
         dt: Float,
         t: ForzaTelemetry,
+        effCat: CarCategory,
         limits: AssistLimitSet,
         s: Float,
         bScale: Float,
@@ -316,10 +321,19 @@ class PedalEngine {
         shaping: PedalShaping
     ) {
         val speed = t.speed
-        understeerDetected = false
-        trailBraking = false
+        val steerNorm = if (abs(rawSteer) > 0.05f) rawSteer else (t.steer / 127f)
+        val absSteer = abs(steerNorm).coerceIn(0f, 1f)
+        val frontSlipAng = max(abs(t.slipFL), abs(t.slipFR))
+        val rearSlipAng = max(abs(t.slipRL), abs(t.slipRR))
 
-        // ---- 1. F1 Brake: wheel speed lock + max pressure ----
+        val isTrailBraking = inBrake > 0.05f && (absSteer > 0.15f || abs(t.accX) > 4.5f || frontSlipAng > 0.14f)
+        trailBraking = isTrailBraking
+
+        val isUndersteer = speed > 10f && absSteer > 0.18f &&
+            frontSlipAng > 0.14f && frontSlipAng > rearSlipAng + 0.08f
+        understeerDetected = isUndersteer
+
+        // ---- 1. F1 Brake: proportional wheel-speed lock + trail-brake front-bite protection ----
         val minWheelSpd = min(
             min(abs(t.wheelSpeedFL), abs(t.wheelSpeedFR)),
             min(abs(t.wheelSpeedRL), abs(t.wheelSpeedRR))
@@ -336,9 +350,26 @@ class PedalEngine {
             confirmedLock = false
         }
 
-        val targetBrakeFactor = if (confirmedLock) {
-            1f - min(0.75f, limits.brakeLiftStrength * bScale)
+        val wheelRatio = if (speed > 0f) (minWheelSpd / speed).coerceIn(0f, 1f) else 1f
+        val lockRelief = if (confirmedLock) {
+            if (minWheelSpd < 2.0f || wheelRatio < 0.20f) {
+                1f
+            } else {
+                val depth = ((limits.lockWheelSpeedRatio - wheelRatio) / limits.lockWheelSpeedRatio).coerceIn(0f, 1f)
+                (0.25f + 0.75f * (depth / 0.70f)).coerceIn(0.25f, 1f)
+            }
+        } else 0f
+
+        val bLockCap = if (confirmedLock) {
+            1f - min(0.75f, limits.brakeLiftStrength * bScale * lockRelief)
         } else 1f
+
+        val bUnderCap = if (inBrake > 0.05f && isTrailBraking && isUndersteer) {
+            val bleed = ((frontSlipAng - rearSlipAng - 0.08f) * 1.2f).coerceIn(0.05f, 0.18f)
+            1f - bleed * limits.brakeLiftStrength * bScale
+        } else 1f
+
+        val targetBrakeFactor = min(bLockCap, bUnderCap)
 
         if (targetBrakeFactor < brakeCap) {
             brakeCap = targetBrakeFactor
@@ -348,32 +379,44 @@ class PedalEngine {
 
         val maxP = if (limits.brakeMaxPressureEnabled) limits.brakeMaxPressure else 1f
         currentBrakeCap = min(brakeCap, maxP)
-        val assistedBrake = min(inBrake * brakeCap, maxP) * shaping.brakePeakMult.coerceIn(0.5f, 1.0f)
+        val rawBrakePeak = shaping.brakePeakMult.coerceIn(0.5f, 1.0f)
+        val aeroBrakePeak = if ((effCat == CarCategory.FORMULA || effCat == CarCategory.PROTOTYPE) && speed > 55f) {
+            val aeroBonus = ((speed - 55f) / 25f).coerceIn(0f, 1f)
+            rawBrakePeak + (1f - rawBrakePeak) * aeroBonus
+        } else rawBrakePeak
+
+        val assistedBrake = min(inBrake * brakeCap, maxP) * aeroBrakePeak
         brakeOut = (inBrake + s * (assistedBrake - inBrake)).coerceIn(0f, 1f)
         brakeTrimmed = brakeOut < inBrake - 0.02f
 
         val maxPTrim = if (limits.brakeMaxPressureEnabled) max(0f, inBrake - maxP) else 0f
-        val lockTrim = max(0f, inBrake * (1f - brakeCap))
-        if (maxPTrim > 0.02f || lockTrim > 0.02f) {
-            if (maxPTrim >= lockTrim && maxPTrim > 0.02f) {
+        val lockTrim = max(0f, inBrake * (1f - bLockCap))
+        val underBrakeTrim = max(0f, inBrake * (1f - bUnderCap))
+        val reactBrakeTrim = max(0f, inBrake * (1f - brakeCap))
+        if (maxPTrim > 0.02f || reactBrakeTrim > 0.02f) {
+            if (maxPTrim >= reactBrakeTrim && maxPTrim > 0.02f) {
                 brakeTrimCause = TrimCause.BRAKE_MAX_PRESSURE
                 lastBrakeCause = TrimCause.BRAKE_MAX_PRESSURE
                 lastTrimCause = TrimCause.BRAKE_MAX_PRESSURE
                 lastTrimValue = inBrake
                 lastTrimLimit = maxP
             } else {
-                val c = if (confirmedLock || lastBrakeCause == TrimCause.NONE) TrimCause.BRAKE_LOCK else lastBrakeCause
+                val c = when {
+                    lockTrim >= underBrakeTrim && (confirmedLock || lastBrakeCause == TrimCause.NONE) -> TrimCause.BRAKE_LOCK
+                    underBrakeTrim > 0.01f -> TrimCause.BRAKE_UNDERSTEER
+                    else -> lastBrakeCause
+                }
                 brakeTrimCause = c
                 lastBrakeCause = c
                 lastTrimCause = c
-                lastTrimValue = if (speed > 0f) minWheelSpd / speed else 0f
-                lastTrimLimit = limits.lockWheelSpeedRatio
+                lastTrimValue = if (c == TrimCause.BRAKE_LOCK && speed > 0f) minWheelSpd / speed else frontSlipAng
+                lastTrimLimit = if (c == TrimCause.BRAKE_LOCK) limits.lockWheelSpeedRatio else rearSlipAng + 0.08f
             }
         } else {
             brakeTrimCause = TrimCause.NONE
         }
 
-        // ---- 2. F1 Throttle: wheelspin, lateral, spin catch ----
+        // ---- 2. F1 Throttle: wheelspin, lateral, proportional spin catch & understeer ----
         val rearSlip = max(t.ratioRL, t.ratioRR)
         val wsCond = limits.wheelspinEnabled && inThrottle > 0.05f && speed > 3f &&
             rearSlip > limits.wheelspinSlipThreshold
@@ -403,21 +446,32 @@ class PedalEngine {
             abs(prevBeta) > limits.spinCatchBetaThreshold && (prevBeta * betaDot > 0f) &&
             abs(t.angVelY) > 0.5f
         val spinFactor = if (spinDetected && inThrottle > 0.05f) {
-            1f - limits.throttleCutStrength
+            val severity = ((abs(prevBeta) - limits.spinCatchBetaThreshold) * 2.2f + abs(betaDot) * 0.30f)
+                .coerceIn(0.25f, 1.0f)
+            1f - limits.throttleCutStrength * severity
         } else 1f
 
-        val minFactor = min(wsFactor, min(latFactor, spinFactor))
+        val underFactor = if (inThrottle > 0.05f && isUndersteer) {
+            val scrub = ((frontSlipAng - rearSlipAng - 0.08f) * 1.1f).coerceIn(0.05f, 0.22f)
+            1f - limits.throttleCutStrength * scrub
+        } else 1f
+
+        val minFactor = min(min(wsFactor, latFactor), min(spinFactor, underFactor))
         val targetThrottleFactor = if (minFactor < 1f) {
             (1f - (1f - minFactor) * tScale).coerceIn(0.20f, 1f)
         } else 1f
 
+        val isStraight = absSteer < 0.12f && absAccX < 3.5f && !spinDetected && !isUndersteer
+        val releaseRate = if (isStraight) max(14f, limits.throttleReleasePerSec) else limits.throttleReleasePerSec
         if (targetThrottleFactor < throttleCap) {
             throttleCap = targetThrottleFactor
         } else {
-            throttleCap = min(targetThrottleFactor, throttleCap + limits.throttleReleasePerSec * dt)
+            throttleCap = min(targetThrottleFactor, throttleCap + releaseRate * dt)
         }
 
-        val peakScaledThrottle = (inThrottle * throttleCap) * shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+        val rawThrPeak = shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+        val effThrPeak = if (isStraight && rearSlip < 0.08f && rawThrPeak >= 0.93f) 1.0f else rawThrPeak
+        val peakScaledThrottle = (inThrottle * throttleCap) * effThrPeak
         val ramp = shaping.throttleRampPerSec
         shapedThrottle = if (ramp > 0f && peakScaledThrottle > shapedThrottle) {
             min(peakScaledThrottle, shapedThrottle + ramp * dt)
@@ -432,12 +486,14 @@ class PedalEngine {
             val wsTrim = inThrottle * (1f - wsFactor)
             val latTrim = inThrottle * (1f - latFactor)
             val spinTrim = inThrottle * (1f - spinFactor)
-            val bestTrim = max(wsTrim, max(latTrim, spinTrim))
+            val underTrim = inThrottle * (1f - underFactor)
+            val bestTrim = max(max(wsTrim, latTrim), max(spinTrim, underTrim))
             if (bestTrim > 0.001f) {
                 val c = when {
-                    wsTrim >= latTrim && wsTrim >= spinTrim -> TrimCause.THR_WHEELSPIN
-                    latTrim >= spinTrim -> TrimCause.THR_LATERAL
-                    else -> TrimCause.THR_SPIN
+                    wsTrim >= latTrim && wsTrim >= spinTrim && wsTrim >= underTrim -> TrimCause.THR_WHEELSPIN
+                    latTrim >= spinTrim && latTrim >= underTrim -> TrimCause.THR_LATERAL
+                    spinTrim >= underTrim -> TrimCause.THR_SPIN
+                    else -> TrimCause.THR_UNDERSTEER
                 }
                 throttleTrimCause = c
                 lastThrottleCause = c
@@ -448,6 +504,9 @@ class PedalEngine {
                     }
                     TrimCause.THR_LATERAL -> {
                         lastTrimValue = absAccX; lastTrimLimit = bandLimit
+                    }
+                    TrimCause.THR_UNDERSTEER -> {
+                        lastTrimValue = frontSlipAng; lastTrimLimit = rearSlipAng + 0.08f
                     }
                     else -> {
                         lastTrimValue = abs(prevBeta); lastTrimLimit = limits.spinCatchBetaThreshold
@@ -719,7 +778,12 @@ class PedalEngine {
         currentBrakeCap = effBrakeCap
         val effThrottleCap = (1f - (1f - throttleCap) * tScale).coerceIn(0.20f, 1f)
 
-        val assistedBrake = min(inBrake, effBrakeCap) * shaping.brakePeakMult.coerceIn(0.5f, 1.0f)
+        val rawBrakePeak = shaping.brakePeakMult.coerceIn(0.5f, 1.0f)
+        val aeroBrakePeak = if ((effCat == CarCategory.FORMULA || effCat == CarCategory.PROTOTYPE) && speed > 55f) {
+            val aeroBonus = ((speed - 55f) / 25f).coerceIn(0f, 1f)
+            rawBrakePeak + (1f - rawBrakePeak) * aeroBonus
+        } else rawBrakePeak
+        val assistedBrake = min(inBrake, effBrakeCap) * aeroBrakePeak
         val blendedBrake = inBrake + s * (assistedBrake - inBrake)
         brakeOut = blendedBrake.coerceIn(0f, 1f)
         brakeTrimmed = brakeOut < inBrake - 0.02f

@@ -110,6 +110,15 @@
   - `LatencyEstimator`: raised `DRIFT_DIVISOR` to `8L` (125 ms/s) to absorb 52–60 fps game-clock pacing (verified against 2026-12-11 F1 25 log where `sessionTime` ran at ~54.4 fps), and added 2 s steady-stream re-anchor recovery after race-start hitches; added unit tests in `LatencyEstimatorTest`.
   - `StintControls`: replaced overflowing single `Row` in `GameProfileDialog` with a 2-column `FilterChip` grid so all 4 games (`Forza Motorsport`, `Forza Horizon`, `EA F1`, `DiRT / WRC / GRID`) are visible, and added an explicit `+ New` button in `SettingsAndProfilesDialog`.
 
+
+### Section 9 - Surgical Pedal Engine & Drift Steering Removal (completed)
+- [x] **Proportional F1 brake-lock modulation:** `PedalEngine.tickF1` scales lock relief (`0.25..1.0`) by wheel-speed deficit instead of a flat 50% chop, with `8.0/s` brake release and `6.0/s` throttle release in `AssistLimits.F1_DEFAULT`
+- [x] **F1 trail-brake & understeer awareness:** `tickF1` now computes `trailBraking` and `understeerDetected` from F1 `slipFL..RR`, `accX`, and `steer`, trimming `BRAKE_UNDERSTEER` / `THR_UNDERSTEER` on front washout
+- [x] **Proportional F1 spin catch:** `tickF1` scales spin-catch throttle cuts (`0.25..1.0`) by slide severity (`beta` + `betaDot`) and recovers faster on straights (`14.0/s`)
+- [x] **Load-aware `Tire Save` (no straight-line training wheels):** Clean straight-line throttle reaches `1.00f` (cornering stays `0.96f`), and `FORMULA`/`PROTOTYPE` high-speed aero braking (`>55 m/s`) blends `brakePeakMult` toward `1.00f`
+- [x] **Drift steering retired from runtime:** Removed `AssistController`/`StickShaper` execution from `DriftInputLoop.kt` and the `Steering Assist` toggle from `StintControls.kt`
+- [x] **Unit tests updated:** Updated `PedalEngineTest.kt`, `AssistLimitsTest.kt`, and `PedalEngineReplayTest.kt` for surgical proportional F1 behavior and load-aware `TIRE_SAVE`
+
 ## Remaining
 - [ ] **CI compile & test verification:** Per the repo rule, no local Gradle/kotlinc builds or tests were run; GitHub Actions CI run is unverified until pushed.
 

@@ -138,7 +138,7 @@ object AssistLimits {
         lockWheelSpeedRatio = 0.70f,
         lockConfirmMs = 60,
         brakeLiftStrength = 0.50f,
-        brakeReleasePerSec = 4.0f,
+        brakeReleasePerSec = 8.0f,
         wheelspinEnabled = true,
         wheelspinSlipThreshold = 0.20f,
         wheelspinConfirmMs = 60,
@@ -149,7 +149,7 @@ object AssistLimits {
         spinCatchEnabled = true,
         spinCatchBetaThreshold = 0.15f,
         throttleCutStrength = 0.60f,
-        throttleReleasePerSec = 3.0f
+        throttleReleasePerSec = 6.0f
     )
 
     private fun legacyDefault(category: CarCategory): AssistLimitSet {

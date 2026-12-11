@@ -1,4 +1,4 @@
-# Strategy & Pedal Engine (Sections 1, 3, 4, 7)
+# Strategy & Pedal Engine (Sections 1, 3, 4, 7, 8, 9)
 
 Packages `com.stintpilot.strategy` (pure Kotlin, unit tested, no Android imports) and `com.stintpilot.assist` (`PedalEngine`).
 
@@ -105,3 +105,8 @@ Run `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_even
 ### Per-Game Isolation (8B)
 - `AssistLimitTable` is keyed strictly by `(GameKind, CarCategory)`. `GameKind.UNKNOWN` passes pedals through unchanged.
 - F1 never falls back to Forza or DiRT defaults; missing F1 wheel data passes through. Switching `latest.game` resets `PedalEngine`, `LatencyEstimator`, `AssistController`, `StickShaper`, and trim counters.
+
+## Section 9: Surgical F1 Modulation & Load-Aware Mode Shaping
+- **F1 proportional lock & spin catch:** `tickF1` scales brake relief (`0.25..1.0`) by `(lockWheelSpeedRatio - wheelRatio) / lockWheelSpeedRatio` (full relief below 20% wheel ratio or 2 m/s) and scales spin-catch throttle cuts (`0.25..1.0`) by `beta` excess and `betaDot`, with `8.0/s` brake release and `6.0/s` (`14.0/s` straight-line) throttle release.
+- **F1 trail-brake & understeer:** Uses F1 `slipFL..RR`, `accX`, and `steer` to emit `BRAKE_UNDERSTEER` (5%–18% bleed) and `THR_UNDERSTEER` (5%–22% lift) on front washout.
+- **Load-aware `TIRE_SAVE`:** Allows `1.00x` throttle on clean straights (`|accX| < 3.5`, `|steer| < 0.12`, no spin/understeer, rear slip `< 0.08`), keeping `0.96x` peak in corners, and blends `brakePeakMult` toward `1.00x` above `55 m/s` for `FORMULA`/`PROTOTYPE` downforce.

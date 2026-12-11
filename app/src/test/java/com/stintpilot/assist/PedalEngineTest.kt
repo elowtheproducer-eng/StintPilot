@@ -141,15 +141,24 @@ class PedalEngineTest {
         eng.tick(0f, 1.0f, 0f, 0.01f, t, telemetryFresh = true, enabled = true, shaping = PedalShaping.TIRE_SAVE)
         assertTrue(eng.throttleOut < 0.10f)
 
-        // After 0.5s of full throttle, reaches throttlePeakMult (0.96)
+        // On a clean straight, TIRE_SAVE does not nerf top speed (reaches 1.00)
         for (i in 3..60) {
             t.seq = i.toLong()
             eng.tick(0f, 1.0f, 0f, 0.01f, t, telemetryFresh = true, enabled = true, shaping = PedalShaping.TIRE_SAVE)
         }
+        assertEquals(1.00f, eng.throttleOut, 1e-3f)
+
+        // In a loaded corner, TIRE_SAVE caps peak throttle at 0.96
+        t.accX = 8.0f
+        for (i in 61..80) {
+            t.seq = i.toLong()
+            eng.tick(0f, 1.0f, 0.3f, 0.01f, t, telemetryFresh = true, enabled = true, shaping = PedalShaping.TIRE_SAVE)
+        }
         assertEquals(0.96f, eng.throttleOut, 1e-3f)
+        t.accX = 0f
 
         // Lifting off throttle is always instant (no ramp down delay)
-        t.seq = 61L
+        t.seq = 81L
         eng.tick(0f, 0f, 0f, 0.01f, t, telemetryFresh = true, enabled = true, shaping = PedalShaping.TIRE_SAVE)
         assertEquals(0f, eng.throttleOut, 1e-5f)
     }
@@ -189,5 +198,77 @@ class PedalEngineTest {
         }
         assertTrue(eng.brakeTrimmed)
         assertTrue("Expected aggressive unlock < 0.55, got ${eng.brakeOut}", eng.brakeOut < 0.55f)
+    }
+
+    @Test
+    fun f1MildLockModulatesProportionallyInsteadOfDumpingHalfBrake() {
+        val eng = PedalEngine()
+        val t = baseTelemetry(45f).apply {
+            game = GameKind.F1
+            wheelSpeedFL = 27f // ratio = 0.60 (< 0.70 threshold, mild lock)
+            wheelSpeedFR = 45f; wheelSpeedRL = 45f; wheelSpeedRR = 45f
+        }
+        for (i in 1..15) {
+            t.seq = i.toLong()
+            t.timestampMs = 1000 + i * 8
+            eng.tick(1.0f, 0f, 0f, 0.008f, t, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+        }
+        assertTrue(eng.brakeTrimmed)
+        assertTrue("Expected surgical mild lock trim > 0.70, got ${eng.brakeOut}", eng.brakeOut > 0.70f && eng.brakeOut < 0.95f)
+    }
+
+    @Test
+    fun f1TrailBrakeAndThrottleUndersteerTrimFrontWashout() {
+        val eng = PedalEngine()
+        val t = baseTelemetry(40f).apply {
+            game = GameKind.F1
+            wheelSpeedFL = 40f; wheelSpeedFR = 40f; wheelSpeedRL = 40f; wheelSpeedRR = 40f
+            slipFL = 0.40f; slipFR = 0.40f
+            slipRL = 0.10f; slipRR = 0.10f
+            accX = 12f
+        }
+        for (i in 1..10) {
+            t.seq = i.toLong()
+            t.timestampMs = 1000 + i * 10
+            eng.tick(0.90f, 0f, 0.5f, 0.010f, t, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+        }
+        assertTrue(eng.trailBraking)
+        assertTrue(eng.understeerDetected)
+        assertEquals(TrimCause.BRAKE_UNDERSTEER, eng.brakeTrimCause)
+        assertTrue(eng.brakeOut in 0.75f..0.88f)
+
+        eng.reset()
+        for (i in 11..20) {
+            t.seq = i.toLong()
+            t.timestampMs = 1000 + i * 10
+            eng.tick(0f, 1.0f, 0.5f, 0.010f, t, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+        }
+        assertTrue(eng.understeerDetected)
+        assertEquals(TrimCause.THR_UNDERSTEER, eng.throttleTrimCause)
+        assertTrue(eng.throttleOut in 0.80f..0.95f)
+    }
+
+    @Test
+    fun f1SpinCatchScalesWithSlideSeverity() {
+        val mild = PedalEngine()
+        val severe = PedalEngine()
+        val tMild = baseTelemetry(35f).apply {
+            game = GameKind.F1; angVelY = 0.8f
+        }
+        val tSev = baseTelemetry(35f).apply {
+            game = GameKind.F1; angVelY = 1.8f
+        }
+        for (i in 1..15) {
+            tMild.seq = i.toLong(); tMild.timestampMs = 1000 + i * 16
+            tMild.vz = 34f; tMild.vx = 5.6f + i * 0.06f // ~10 deg gentle drift
+            mild.tick(0f, 1.0f, 0f, 0.016f, tMild, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+
+            tSev.seq = i.toLong(); tSev.timestampMs = 1000 + i * 16
+            tSev.vz = 30f; tSev.vx = 8.0f + i * 0.45f // ~25+ deg fast snap
+            severe.tick(0f, 1.0f, 0f, 0.016f, tSev, telemetryFresh = true, enabled = true, category = CarCategory.FORMULA)
+        }
+        assertTrue(mild.spinDetected && severe.spinDetected)
+        assertTrue("Mild slide should trim less than severe snap: mild=${mild.throttleOut}, severe=${severe.throttleOut}",
+            mild.throttleOut > severe.throttleOut + 0.10f)
     }
 }

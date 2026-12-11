@@ -34,3 +34,5 @@ Analyze recorded sessions (v1, v2, and v3) with `python tools/analyze_log.py sti
 Section 8 analyzer additions: rejects mixed or unknown-game logs, prints per-lap trim cause counts and wheelspin p99 limit suggestion (>= 500 moving rows), and reports 10 s link-health windows (`rows/s`, p99 gap, offset growth, echo lag, `data_age_ok` share) excluding rewind windows.
 
 Note: In F1 25 race-start logs where simulation time advances at ~54 fps (~90 ms/s slower than wall clock), `queue_growth_ms` now tracks simulation-clock drift up to 125 ms/s and re-anchors after 2 s of steady live packets.
+
+Section 9 note: F1 logs (`game=3`) can now emit `BRAKE_UNDERSTEER` (4) and `THR_UNDERSTEER` (8) in `brake_trim_cause` / `throttle_trim_cause` when F1 `slipFL..RR` telemetry shows front washout.
