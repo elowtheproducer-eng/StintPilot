@@ -22,25 +22,29 @@ object StintLogSink {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val packetsName = "stintpilot_packets_$stamp.csv"
         val eventsName = "stintpilot_events_$stamp.log"
+        val hexName = "stintpilot_hex_$stamp.txt"
         val header = buildString {
             append("started=").append(stamp).append('\n')
             append("device=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                 .append(" android=").append(Build.VERSION.RELEASE).append('\n')
-            append("log_version=1\n")
+            append("log_version=2\n")
             append(headerExtra)
         }
         val viaStore = runCatching {
             val p = mediaStoreStream(context, packetsName, "text/csv") ?: return@runCatching null
             val e = mediaStoreStream(context, eventsName, "text/plain")
             if (e == null) { p.close(); return@runCatching null }
-            StintSessionLog(p, e, header) to "Downloads/$FOLDER/$packetsName"
+            val h = runCatching { mediaStoreStream(context, hexName, "text/plain") }.getOrNull()
+            StintSessionLog(p, e, header, h) to "Downloads/$FOLDER/$packetsName"
         }.getOrNull()
         if (viaStore != null) return viaStore
         return runCatching {
             val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, FOLDER).apply { mkdirs() }
             StintSessionLog(
-                FileOutputStream(File(dir, packetsName)), FileOutputStream(File(dir, eventsName)),
-                header + "note=Downloads was not writable, using app files dir\n"
+                FileOutputStream(File(dir, packetsName)),
+                FileOutputStream(File(dir, eventsName)),
+                header + "note=Downloads was not writable, using app files dir\n",
+                runCatching { FileOutputStream(File(dir, hexName)) }.getOrNull()
             ) to File(dir, packetsName).absolutePath
         }.getOrNull()
     }

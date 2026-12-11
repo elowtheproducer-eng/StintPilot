@@ -1,25 +1,30 @@
-# Session log format (log_version=1)
+# Session log format (log_version=2)
 
-Folder: `Downloads/StintPilot/`. Two files per session, same timestamp:
+Folder: `Downloads/StintPilot/`. Up to three files per session, same timestamp:
 
 - `stintpilot_packets_<stamp>.csv`: one row per accepted telemetry packet. Columns are defined by
-  `StintSessionLog.PACKET_HEADER`. Groups: time and sequence, game/lap/distance/lap times, speed/rpm/gear and the
-  game's own pedal and steer values, fuel %, wear (FL FR RL RR, 0..1), tire slip ratio, wheel speed, combined
-  slip, slip angle, tire temp, velocity/yaw rate/accel, power/torque, car and track ordinals, packet length,
-  the pad's left stick X and triggers, the button mask, whether the tick was sent to the Xbox, and the live
-  forecast (mode, fuel-out lap, tire cliff lap, limiter, pit-by lap, confidence).
-- `stintpilot_events_<stamp>.log`: `#` header lines (device, version, session guard), then `<wall_ms> <text>` lines:
-  `lap_done` (includes `wear_delta_pct`), `refuel detected`, `new tires detected`, `session restart detected`,
-  `manual stint reset`, `profile reloaded game=...`, `learned_mult game=... mode=... fuel_mult=... wear_mult=...`,
-  `mode=`, `settings {json}`, `session_guard ...`, and a final `log closing packets_written=N packets_dropped=M`.
+  `StintSessionLog.PACKET_HEADER`.
+  - **v1 groups:** time and sequence (`wall_ms`, `mono_ms`, `seq`), game/lap/distance/lap times/position,
+    speed/rpm/gear and the game's own pedal/steer values, fuel %, wear (`FL FR RL RR`), tire slip ratio,
+    wheel speed, combined slip, slip angle, tire temp, velocity/yaw rate/accel, power/torque, car and track
+    ordinals, packet length, pad inputs (`pad_lx`, `pad_lt`, `pad_rt`, `pad_buttons`), assist outputs
+    (`out_lx`, `out_lt`, `out_rt`, `out_buttons`, trim/spin/understeer/trail/steer flags), `sent_to_xbox`
+    (**"this tick sent a packet"**, not a link-health metric), and the live forecast (`fc_*`).
+  - **v2 additions (Section 7G):** `game_time_ms`, `frame_id`, `latency_ms`, `queue_growth_ms`,
+    `data_age_ok`, `assist_enabled` (SessionGuard allowed AND `pedalAssistEnabled`), `brake_cap`,
+    `pit_status`, `pit_stops`, `tyre_age`, `tyre_compound`, `game_fuel_laps`.
+- `stintpilot_events_<stamp>.log`: `#` header lines (device, `log_version=2`, session guard), then `<wall_ms> <text>` lines:
+  - `lap_done` (includes `wear_delta_pct`), `refuel detected`, `new tires detected`, `session restart detected`,
+    `manual stint reset`, `profile reloaded game=...`, `learned_mult ...`, `mode=`, `settings {json}`, `session_guard ...`
+  - **v2 events:** `latency_state paused=0|1 latency_ms=... growth_ms=...`, `f1_parse_check issue_mask=... len=...`
+    (rate-limited once per packet ID), `brake_ceiling_update ...` (rate-limited), `input_health ticks=... sends=... max_gap_ms=...`
+    (1 Hz), `rx_health pps=... max_drain=... sender=... broadcast=yes|no|unknown` (1 Hz), and final
+    `log closing packets_written=N packets_dropped=M`.
+- `stintpilot_hex_<stamp>.txt`: raw hex dump of the first 3 F1 packets per packet ID (`0..15`), capped at 64 KB.
 
 `packets_dropped` should be 0. A non-zero value means the writer fell behind and rows are missing.
-Online/offline: logged as `game_net=` inside `session_guard` (Forza: always "not reported").
+`StintSessionLog.logPacket(...)` and `event(...)` use preallocated rings and never block or allocate on `drift-input`.
 
-Section 5 adds no new log lines. HUD actions show up through existing events: mode card taps appear as `mode=<NAME>`,
-the single-player switch as a changed `session_guard ...` line, and the Pedal assist toggle as a `settings {json}` line
-(`pedalAssistEnabled`).
-
-`StintSessionLog.event(...)` is strictly non-blocking (`queue.offer` with no wait) so log backpressure can never delay throttle, brake, or steering packets.
-
-Analyze recorded sessions with `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_events_<stamp>.log]`.
+Analyze recorded sessions (v1 and v2) with `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_events_<stamp>.log]`.
+`analyze_log.py` reports telemetry latency first (skipping the assist on/off comparison with a warning if
+`latency_ms > 150` for more than 10% of the session), followed by a per-lap summary table.

@@ -1,4 +1,4 @@
-# Strategy & Pedal Engine (Sections 1, 3, 4)
+# Strategy & Pedal Engine (Sections 1, 3, 4, 7)
 
 Packages `com.stintpilot.strategy` (pure Kotlin, unit tested, no Android imports) and `com.stintpilot.assist` (`PedalEngine`).
 
@@ -56,7 +56,7 @@ and `AssistTuning.pedalAssistEnabled`:
 |------|-----------|-------|------|-------------|------|
 | Forza Motorsport | 0..1 | 0.65 | 0.90 | 0.04 | yes |
 | Forza Horizon | none | - | - | - | off |
-| F1 | percent | 0.70 | 0.85 | 0.07 | yes (parsing deferred) |
+| F1 | percent | 0.70 | 0.85 | 0.07 | yes (F1 25 size-gated) |
 
 ## Race HUD model (Section 5)
 `strategy/HudModel.kt` turns one `StintForecast` into a `HudReadout`. Thresholds (also used by the voice callouts):
@@ -72,3 +72,20 @@ Unknown or unsupported values show a dash and stay neutral grey, never red.
 
 ## Log-driven tuning (`tools/analyze_log.py`)
 Run `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_events_<stamp>.log]` to inspect per-lap fuel burn, worst-tire wear, brake-lock / rear-spin rates, and suggested `GameProfile` overrides.
+
+## Section 7: Data Age, Predictive Brake Ceiling & Grip Envelope
+- **Data-age stand-down (`assist/LatencyEstimator.kt`):**
+  - Keeps a 750-slot ring of sent `(monoNs, outLt, outRt)` (~3 s at 250 Hz) for `sentBrakeAt()` and correlates 20 ms-bin sent vs echoed pedal history across `0..8000 ms` incrementally (`<= 40` candidate lags per `updateDataAge` tick, `100 ms` sweep rate limit, updating only when pedals moved and preserving higher lag on ambiguous repeating patterns).
+  - Tracks `arrivalMs - gameMs` against its session minimum (`queueGrowthMs`), resetting on packet gaps (>1 s), `raceOn == 0`, or stalled `gameTimeMs` (>250 ms), and absorbing slow clock drift (<0.5 ms/s) while keeping >=80 ms queue growth visible; ignores <40 ms bounce taps and resyncs after unechoed edges.
+  - `dataAgeOk` turns `false` when `latencyMs > 150` or `queueGrowthMs > 150`, and recovers only after staying `< 100 ms` for 2 s.
+  - When `dataAgeOk` is `false` and `max(latencyMs, queueGrowthMs) > 400` (or unknown), `PedalEngine` passes pedals through unchanged (and `HudModel` displays `max(latencyMs, queueGrowthMs)` in `TELEMETRY LATE x.x s`). In degraded `150..400 ms` mode, `BrakeCeiling` still applies and spin catch stays active with a `0.60` throttle floor.
+- **Predictive brake ceiling (`assist/BrakeCeiling.kt`):**
+  - 16 speed bins (`0..100 m/s`), per `(gameKind, CarCategory)`, starting at `1.0` (bounds `0.35..1.0`).
+  - Requires **3 consecutive fresh packets** of lock (`minWheelSpd < 0.7 * speed` or `minRatio < lockThresh`, `speed > 10 m/s`) before clamping or learning (using speed and time recorded on the **first** lock packet, gated on known `latencyMs >= 0`) down to `brakeAtLockStart - 0.04` (read from `LatencyEstimator` at `lockStartNs - latencyMs`); saves run via `BrakeCeilingSaveGate` even with logging off.
+  - Learns up by `+0.01` after `2.0 s` of clean braking above `0.9 * cap`. `FORMULA` and `PROTOTYPE` curves stay monotone non-decreasing with speed.
+  - `brakeAssistScale`: `0` = off, `1.0` = at learned cap, `1.5` = `0.04` below cap. Pure Kotlin (`GameProfileStore` handles JSON persistence, `ProfilePrefs.saveAsync()` writes off-thread).
+- **Lateral grip envelope (`assist/GripEnvelope.kt`):**
+  - 16 speed bins (`0..100 m/s`), per-bin `learned` flag, EMA (`tau = 0.20 s`), dwell `>= 0.3 s` above `8.0 m/s^2` floor on fresh data with `!spinDetected` and `speed >= 3 m/s`, `0.2%/s` decay on learned bins only.
+  - `PedalEngine` gates `latDemand` on `isLearned(speed)` (unlearned bins return `0f` instead of dividing by the `8.0` floor), engaging combined-slip caps only above `1.08`.
+- **F1 25 strategy & pit signals:**
+  - `GameProfile.F1` sets `hasPitSignals = true`: `StintTracker` triggers new-tire resets on `pitStops` increase or `tyreAgeLaps == 0`, and refuel on fuel rise while `pitStatus != 0` when live F1 25 pit/lap-packet signals are present, falling back to fuel/wear jump detection on older F1 formats.

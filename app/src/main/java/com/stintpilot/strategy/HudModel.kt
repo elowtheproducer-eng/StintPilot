@@ -1,6 +1,7 @@
 package com.stintpilot.strategy
 
 import java.util.Locale
+import kotlin.math.max
 
 /** How loudly the HUD should shout about a value. */
 enum class Urgency { NONE, OK, WATCH, CRITICAL }
@@ -26,8 +27,11 @@ data class GuardBanner(val text: String, val assistsOn: Boolean, val canConfirm:
 /** One large mode card. */
 data class ModeCard(val mode: StrategyMode, val title: String, val subtitle: String)
 
+/** Setup status line and optional broadcast warning for the UDP Data Out dialog (Section 7B). */
+data class UdpSetupSummary(val line: String, val broadcastHint: String?)
+
 /**
- * Pure Kotlin view-model helpers for the Section 5 race HUD. No Android imports, so every threshold and every
+ * Pure Kotlin view-model helpers for the Section 5/7 race HUD. No Android imports, so every threshold and every
  * string is unit tested. The thresholds here are the single source of truth: the voice callouts in
  * `StintControls` use the same constants so the screen and the voice never disagree.
  */
@@ -72,7 +76,12 @@ object HudModel {
         else -> Urgency.OK
     }
 
-    fun readout(f: StintForecast): HudReadout {
+    fun readout(
+        f: StintForecast,
+        latencyMs: Int = -1,
+        assistsPausedLate: Boolean = false,
+        queueGrowthMs: Int = 0
+    ): HudReadout {
         val hasData = f.supportedFuel || f.supportedTires
         val fu = fuelUrgency(f)
         val tu = tireUrgency(f)
@@ -110,6 +119,12 @@ object HudModel {
         val headline: String
         val headlineUrgency: Urgency
         when {
+            assistsPausedLate -> {
+                val effLateMs = max(if (latencyMs >= 0) latencyMs else 0, queueGrowthMs.coerceAtLeast(0))
+                val secs = effLateMs / 1000f
+                headline = String.format(Locale.US, "TELEMETRY LATE %.1f s — ASSISTS PAUSED", secs)
+                headlineUrgency = Urgency.CRITICAL
+            }
             !hasData -> { headline = "WAITING FOR TELEMETRY"; headlineUrgency = Urgency.NONE }
             boxNow(f) -> { headline = "BOX THIS LAP"; headlineUrgency = Urgency.CRITICAL }
             fu == Urgency.CRITICAL -> { headline = "FUEL LOW"; headlineUrgency = Urgency.CRITICAL }
@@ -136,6 +151,29 @@ object HudModel {
             GuardBanner("Assists OFF: confirm single-player to arm", assistsOn = false, canConfirm = true)
         SessionGuard.Verdict.GAME_REPORTS_ONLINE ->
             GuardBanner("Game reports ONLINE: assists locked", assistsOn = false, canConfirm = false)
+    }
+
+    fun udpSetupSummary(
+        sender: String,
+        isBroadcast: Boolean?,
+        pps: Int,
+        latencyMs: Int,
+        queueGrowthMs: Int = 0
+    ): UdpSetupSummary {
+        val fromPart = if (sender.isNotBlank()) "From $sender" else "From waiting"
+        val modePart = when (isBroadcast) {
+            true -> "broadcast"
+            false -> "unicast"
+            null -> "unknown"
+        }
+        val latPart = if (latencyMs >= 0) "$latencyMs ms" else "-"
+        val line = "$fromPart, $modePart, $pps pkt/s, latency $latPart"
+        val hint = if (isBroadcast == true || latencyMs > 150 || queueGrowthMs > 150) {
+            "Turn off UDP Broadcast Mode in game and send to this phone's IP"
+        } else {
+            null
+        }
+        return UdpSetupSummary(line, hint)
     }
 
     private const val DASH = "-"

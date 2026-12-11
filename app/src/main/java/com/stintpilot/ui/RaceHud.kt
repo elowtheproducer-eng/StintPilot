@@ -48,7 +48,9 @@ private fun urgencyColor(u: Urgency): Color = when (u) {
  */
 @Composable
 fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
-    var readout by remember { mutableStateOf(HudModel.readout(hub.forecast)) }
+    var readout by remember {
+        mutableStateOf(HudModel.readout(hub.forecast, hub.latencyMs, hub.assistsPausedLate, hub.queueGrowthMs))
+    }
     var mode by remember { mutableStateOf(hub.mode) }
     var banner by remember { mutableStateOf(HudModel.guardBanner(hub.guardVerdict())) }
     var confirmed by remember { mutableStateOf(hub.singlePlayerConfirmed) }
@@ -59,9 +61,18 @@ fun RaceHud(hub: StintHub, modifier: Modifier = Modifier) {
     // Poll the snapshots at 10 Hz (the hub publishes at 10 Hz); state only changes when a value changes.
     LaunchedEffect(hub) {
         var lastForecast = hub.forecast
+        var lastLat = hub.latencyMs
+        var lastGrowth = hub.queueGrowthMs
+        var lastPaused = hub.assistsPausedLate
         while (true) {
             val f = hub.forecast
-            if (f !== lastForecast) { lastForecast = f; readout = HudModel.readout(f) }
+            val lat = hub.latencyMs
+            val growth = hub.queueGrowthMs
+            val paused = hub.assistsPausedLate
+            if (f !== lastForecast || lat != lastLat || growth != lastGrowth || paused != lastPaused) {
+                lastForecast = f; lastLat = lat; lastGrowth = growth; lastPaused = paused
+                readout = HudModel.readout(f, lat, paused, growth)
+            }
             if (hub.mode != mode) mode = hub.mode
             val b = HudModel.guardBanner(hub.guardVerdict())
             if (b != banner) banner = b

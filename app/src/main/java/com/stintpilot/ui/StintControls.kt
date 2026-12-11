@@ -94,7 +94,8 @@ fun StintControls(
             val now = mapOf(
                 "tire_falloff_window" to (f.tireCliffLapsLeft <= HudModel.TIRE_CRITICAL_LAPS),
                 "fuel_low" to (f.fuelLapsLeft <= HudModel.FUEL_CRITICAL_LAPS),
-                "box_this_lap" to HudModel.boxNow(f)
+                "box_this_lap" to HudModel.boxNow(f),
+                "telemetry_late" to hub.assistsPausedLate
             )
             for ((id, on) in now) {
                 if (!on) active.remove(id)
@@ -196,6 +197,7 @@ fun StintControls(
 
     if (telemetryOpen && telemetryReceiver != null) {
         TelemetryDialog(
+            hub = hub,
             receiver = telemetryReceiver,
             onPortChanged = { port, ip -> onTelemetryPortChanged?.invoke(port, ip) },
             onSelfTest = { onSelfTest?.invoke() },
@@ -217,6 +219,7 @@ fun StintControls(
 
 @Composable
 private fun TelemetryDialog(
+    hub: StintHub,
     receiver: TelemetryReceiver,
     onPortChanged: (Int, String) -> Unit,
     onSelfTest: () -> Unit,
@@ -234,6 +237,17 @@ private fun TelemetryDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("State: ${receiver.state.name} (${receiver.packetsPerSec} pkt/s)", style = MaterialTheme.typography.bodySmall)
+                val udpInfo = HudModel.udpSetupSummary(
+                    receiver.lastExternalSender,
+                    receiver.lastSenderBroadcast,
+                    receiver.packetsPerSec,
+                    hub.latencyMs,
+                    hub.queueGrowthMs
+                )
+                Text(udpInfo.line, style = MaterialTheme.typography.bodySmall)
+                if (udpInfo.broadcastHint != null) {
+                    Text(udpInfo.broadcastHint, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 if (receiver.errorMessage.isNotBlank()) {
                     Text("Error: ${receiver.errorMessage}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -349,12 +363,20 @@ private fun GameProfileDialog(hub: StintHub, onDismiss: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                OutlinedButton(onClick = {
-                    synchronized(ProfilePrefs.lock) { store.learner.clearGame(selectedId) }
-                    ProfilePrefs.save()
-                    reloadTick++
-                    msg = "Cleared learned multipliers."
-                }) { Text("Clear Learned Data") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        synchronized(ProfilePrefs.lock) { store.learner.clearGame(selectedId) }
+                        ProfilePrefs.saveAsync()
+                        reloadTick++
+                        msg = "Cleared learned multipliers."
+                    }) { Text("Clear Learned Data") }
+                    OutlinedButton(onClick = {
+                        synchronized(ProfilePrefs.lock) { store.brakeCeiling.resetAll() }
+                        ProfilePrefs.saveAsync()
+                        reloadTick++
+                        msg = "Reset brake learning."
+                    }) { Text("Reset brake learning") }
+                }
                 if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -605,9 +627,13 @@ private fun SettingsAndProfilesDialog(
                 SliderRow("Overall Assist Strength", pedalStrength, 0f..1f, "${(pedalStrength * 100).toInt()}%") {
                     pedalStrength = it; pushSlidersToSettings()
                 }
-                SliderRow("ABS / Brake Lock Strength", brakeScale, 0f..1.5f, "${(brakeScale * 100).toInt()}%") {
+                SliderRow("Brake Assist Strength", brakeScale, 0f..1.5f, "${(brakeScale * 100).toInt()}%") {
                     brakeScale = it; pushSlidersToSettings()
                 }
+                Text(
+                    "Brake assist strength: how close to your learned lock point the app holds you.",
+                    style = MaterialTheme.typography.labelSmall
+                )
                 SliderRow("TC / Spin Throttle Strength", throttleScale, 0f..1.5f, "${(throttleScale * 100).toInt()}%") {
                     throttleScale = it; pushSlidersToSettings()
                 }

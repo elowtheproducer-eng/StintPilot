@@ -14,7 +14,8 @@ object VoiceLines {
         "tire_falloff_window" to "Tire falloff window.",
         "fuel_low" to "Fuel is low. Two laps or less.",
         "box_this_lap" to "Box this lap.",
-        "stint_reset" to "Stint reset."
+        "stint_reset" to "Stint reset.",
+        "telemetry_late" to "Telemetry is late. Assists paused."
     )
 }
 

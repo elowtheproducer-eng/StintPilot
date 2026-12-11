@@ -162,6 +162,17 @@ class ForzaTelemetry {
     @JvmField var layoutGap: Int = 0
     @JvmField var rxNs: Long = 0L
     @JvmField var seq: Long = 0L
+    // ---- Section 7C/7D F1 strategy & session fields ----
+    @JvmField var pitStatus: Int = 0
+    @JvmField var pitStops: Int = 0
+    @JvmField var lapInvalid: Int = 0
+    @JvmField var gameFuelLapsLeft: Float = 0f
+    @JvmField var tyreCompound: Int = 0
+    @JvmField var tyreAgeLaps: Int = 0
+    @JvmField var netGameFlag: Int = -1
+    @JvmField var f1SessionUid: Long = 0L
+    @JvmField var frameId: Int = 0
+    @JvmField var f1ParseIssueMask: Int = 0
 
     fun clear() {
         raceOn = 0; timestampMs = 0
@@ -178,6 +189,9 @@ class ForzaTelemetry {
         lapNumber = 0; racePosition = 0; wearFL = 0f; wearFR = 0f; wearRL = 0f; wearRR = 0f
         trackOrdinal = 0; game = GameKind.UNKNOWN
         packetLength = 0; layoutGap = 0; rxNs = 0L; seq = 0L
+        pitStatus = 0; pitStops = 0; lapInvalid = 0
+        gameFuelLapsLeft = 0f; tyreCompound = 0; tyreAgeLaps = 0
+        netGameFlag = -1; f1SessionUid = 0L; frameId = 0; f1ParseIssueMask = 0
     }
 
     fun copyFrom(o: ForzaTelemetry) {
@@ -202,6 +216,10 @@ class ForzaTelemetry {
         wearFL = o.wearFL; wearFR = o.wearFR; wearRL = o.wearRL; wearRR = o.wearRR
         trackOrdinal = o.trackOrdinal; game = o.game
         packetLength = o.packetLength; layoutGap = o.layoutGap; rxNs = o.rxNs; seq = o.seq
+        pitStatus = o.pitStatus; pitStops = o.pitStops; lapInvalid = o.lapInvalid
+        gameFuelLapsLeft = o.gameFuelLapsLeft; tyreCompound = o.tyreCompound; tyreAgeLaps = o.tyreAgeLaps
+        netGameFlag = o.netGameFlag; f1SessionUid = o.f1SessionUid; frameId = o.frameId
+        f1ParseIssueMask = o.f1ParseIssueMask
     }
 }
 
@@ -225,8 +243,19 @@ object ForzaPacket {
     const val PARTIAL = 3
 
     private const val F1_PACKET_MOTION = 0
+    private const val F1_PACKET_SESSION = 1
+    private const val F1_PACKET_LAP_DATA = 2
     private const val F1_PACKET_CAR_TELEMETRY = 6
+    private const val F1_PACKET_CAR_STATUS = 7
+    private const val F1_PACKET_CAR_DAMAGE = 10
     private const val F1_PACKET_MOTION_EX = 13
+    private const val F1_25_SESSION_LEN = 753
+    private const val F1_25_LAP_DATA_LEN = 1285
+    private const val F1_25_LAP_DATA_STRIDE = 57
+    private const val F1_25_CAR_STATUS_LEN = 1239
+    private const val F1_25_CAR_STATUS_STRIDE = 55
+    private const val F1_25_CAR_DAMAGE_LEN = 1041
+    private const val F1_25_CAR_DAMAGE_STRIDE = 46
     private const val F1_MAX_CARS = 22
     private const val F1_MOTION_CAR_BYTES = 60
     private const val DIRT_PACKET_LENGTH = 264
@@ -234,6 +263,13 @@ object ForzaPacket {
     fun isF1Packet(buf: ByteArray, length: Int): Boolean {
         val len = if (length > buf.size) buf.size else length
         return len >= 2 && u16(buf, 0, len) in 2019..2030
+    }
+
+    fun f1PacketId(buf: ByteArray, length: Int): Int {
+        val len = if (length > buf.size) buf.size else length
+        if (len < 7) return -1
+        val fmt = u16(buf, 0, len)
+        return u8(buf, if (fmt >= 2023) 6 else 5, len)
     }
 
     /** True for every result the receiver should publish. */
@@ -365,8 +401,12 @@ object ForzaPacket {
             else -> 23
         }
         val packetId = u8(buf, if (format >= 2023) 6 else 5, len)
+        val sessionUid = if (format >= 2023) u64(buf, 7, len) else 0L
         val sessionTime = f32(buf, if (format >= 2023) 15 else 14, len)
         out.timestampMs = (sessionTime * 1000f).toInt()
+        if (format >= 2023) {
+            out.frameId = s32(buf, 19, len)
+        }
         val playerIdx = u8(buf, if (format >= 2023) 27 else 22, len).coerceIn(0, F1_MAX_CARS - 1)
 
         if (packetId == F1_PACKET_MOTION) {
@@ -458,6 +498,99 @@ object ForzaPacket {
                 out.angVelY = f32(buf, trailer + 148, len)
                 return OK
             }
+            return PARTIAL
+        }
+
+        if (packetId == F1_PACKET_SESSION && format == 2025) {
+            if (len == F1_25_SESSION_LEN) {
+                val net = u8(buf, 154, len)
+                if (net == 0 || net == 1) {
+                    out.netGameFlag = net
+                }
+                return OK
+            }
+            if (format == 2025) out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_SESSION)
+            return PARTIAL
+        }
+
+        if (packetId == F1_PACKET_LAP_DATA && format == 2025) {
+            if (len == F1_25_LAP_DATA_LEN) {
+                val base = headerBytes + playerIdx * F1_25_LAP_DATA_STRIDE
+                if (base + F1_25_LAP_DATA_STRIDE <= len) {
+                    out.lastLapS = u32(buf, base + 0, len) / 1000f
+                    out.curLapS = u32(buf, base + 4, len) / 1000f
+                    out.distance = f32(buf, base + 24, len)
+                    val pos = u8(buf, base + 32, len)
+                    if (pos in 1..22) {
+                        out.racePosition = pos
+                    } else {
+                        out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_LAP_DATA)
+                    }
+                    val lap = u8(buf, base + 33, len)
+                    if (sessionUid != out.f1SessionUid) {
+                        out.f1SessionUid = sessionUid
+                        out.lapNumber = lap
+                    } else if (lap >= out.lapNumber) {
+                        out.lapNumber = lap
+                    } else {
+                        out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_LAP_DATA)
+                    }
+                    out.pitStatus = u8(buf, base + 34, len)
+                    out.pitStops = u8(buf, base + 35, len)
+                    out.lapInvalid = u8(buf, base + 37, len)
+                    return OK
+                }
+            }
+            if (format == 2025) out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_LAP_DATA)
+            return PARTIAL
+        }
+
+        if (packetId == F1_PACKET_CAR_STATUS && format == 2025) {
+            if (len == F1_25_CAR_STATUS_LEN) {
+                val base = headerBytes + playerIdx * F1_25_CAR_STATUS_STRIDE
+                if (base + F1_25_CAR_STATUS_STRIDE <= len) {
+                    val fuelInTank = f32(buf, base + 5, len)
+                    val fuelCapacity = f32(buf, base + 9, len)
+                    if (fuelCapacity > 1f) {
+                        val frac = fuelInTank / fuelCapacity
+                        if (frac in 0f..1f) {
+                            out.fuel = frac
+                        } else {
+                            out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_CAR_STATUS)
+                        }
+                    }
+                    out.gameFuelLapsLeft = f32(buf, base + 13, len)
+                    out.rpmMax = u16(buf, base + 17, len).toFloat()
+                    out.rpmIdle = u16(buf, base + 19, len).toFloat()
+                    out.tyreCompound = u8(buf, base + 25, len)
+                    out.tyreAgeLaps = u8(buf, base + 27, len)
+                    return OK
+                }
+            }
+            if (format == 2025) out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_CAR_STATUS)
+            return PARTIAL
+        }
+
+        if (packetId == F1_PACKET_CAR_DAMAGE && format == 2025) {
+            if (len == F1_25_CAR_DAMAGE_LEN) {
+                val base = headerBytes + playerIdx * F1_25_CAR_DAMAGE_STRIDE
+                if (base + 16 <= len) {
+                    val wRL = f32(buf, base + 0, len)
+                    val wRR = f32(buf, base + 4, len)
+                    val wFL = f32(buf, base + 8, len)
+                    val wFR = f32(buf, base + 12, len)
+                    if (wRL in 0f..100f && wRR in 0f..100f && wFL in 0f..100f && wFR in 0f..100f) {
+                        out.wearRL = wRL
+                        out.wearRR = wRR
+                        out.wearFL = wFL
+                        out.wearFR = wFR
+                    } else {
+                        out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_CAR_DAMAGE)
+                    }
+                    return OK
+                }
+            }
+            if (format == 2025) out.f1ParseIssueMask = out.f1ParseIssueMask or (1 shl F1_PACKET_CAR_DAMAGE)
             return PARTIAL
         }
 
@@ -559,6 +692,18 @@ object ForzaPacket {
         val v = u16(b, o, len)
         return if ((v and 0x8000) != 0) v or -0x10000 else v
     }
+
+    private fun u32(b: ByteArray, o: Int, len: Int): Long =
+        s32(b, o, len).toLong() and 0xFFFF_FFFFL
+
+    private fun u64(b: ByteArray, o: Int, len: Int): Long =
+        if (o + 8 > len) 0L else {
+            var v = 0L
+            for (i in 0 until 8) {
+                v = v or ((b[o + i].toLong() and 0xFFL) shl (i * 8))
+            }
+            v
+        }
 
     private fun s32(b: ByteArray, o: Int, len: Int): Int =
         if (o + 4 > len) 0 else

@@ -111,6 +111,8 @@ class DriftActivity : ComponentActivity() {
             onProfileStoreUpdated = { ProfilePrefs.saveAsync() }
         )
 
+        telemetryReceiver.stintHub = stintHub
+        telemetryReceiver.stintLog = stintLog
         val initPort = DriftSettings.tuning.assist.telemetryPort
         val initIp = DriftSettings.tuning.assist.telemetryBindIp
         telemetryExec.execute { telemetryReceiver.configure(initPort, initIp) }
@@ -303,11 +305,13 @@ class DriftActivity : ComponentActivity() {
             log.start()
             log.event("session start log=$path (manual)")
             inputLoop.stintLog = log
+            telemetryReceiver.stintLog = log
         }
     }
 
     private fun stopSessionLog() {
         inputLoop.stintLog = null
+        telemetryReceiver.stintLog = null
         stintLog?.stop()
         stintLog = null
         logRecording = false

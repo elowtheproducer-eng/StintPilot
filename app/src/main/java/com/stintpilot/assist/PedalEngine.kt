@@ -1,24 +1,19 @@
 package com.stintpilot.assist
 
 import com.stintpilot.telemetry.ForzaTelemetry
-import com.stintpilot.telemetry.GameKind
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Mode-driven pedal shaping parameters (Section 4).
- *
- * [brakePeakMult]: scales peak brake pressure (e.g. 0.92 in Tire Save to reduce front scrubbing).
- * [throttleRampPerSec]: max upward throttle slew rate in units/s (0 = instant / unlimited).
- *   Lifting off throttle is always instant.
- * [throttlePeakMult]: scales peak throttle (e.g. 0.88 in Fuel Save).
+ * Mode-driven pedal shaping parameters (Section 4, made mutable in Section 7C for zero-alloc reuse).
  */
 data class PedalShaping(
-    val brakePeakMult: Float = 1.0f,
-    val throttleRampPerSec: Float = 0.0f,
-    val throttlePeakMult: Float = 1.0f
+    var brakePeakMult: Float = 1.0f,
+    var throttleRampPerSec: Float = 0.0f,
+    var throttlePeakMult: Float = 1.0f
 ) {
     companion object {
         val PUSH = PedalShaping(1.00f, 0.0f, 1.00f)
@@ -28,17 +23,9 @@ data class PedalShaping(
 }
 
 /**
- * Surgical, telemetry-driven brake and throttle assist (Section 3) + mode shaping (Section 4).
+ * Surgical, telemetry-driven brake and throttle assist (Sections 3, 4, 7A, 7E, 7F).
  *
  * Pure Kotlin, zero Android imports, zero allocation per tick.
- *
- * Capabilities:
- * - Brake-lock prevention from tire slip ratio and wheel speed vs vehicle speed.
- * - Trail-brake awareness: tightens lock threshold and watches front combined slip when turning.
- * - Throttle traction control from rear longitudinal slip ratio and combined slip.
- * - Active spin detection (body slip angle beta, betaDot, yaw rate) with progressive throttle cap.
- * - Understeer detection from steering + front vs rear slip angle / combined slip.
- * - Mode shaping (Tire Save / Fuel Save brake peak and throttle ramp).
  */
 class PedalEngine {
     @JvmField var brakeOut: Float = 0f
@@ -48,7 +35,13 @@ class PedalEngine {
     @JvmField var spinDetected: Boolean = false
     @JvmField var understeerDetected: Boolean = false
     @JvmField var trailBraking: Boolean = false
+    @JvmField var confirmedLock: Boolean = false
+    @JvmField var currentBrakeCap: Float = 1f
+    @JvmField var brakeCeilingUpdated: Boolean = false
     @JvmField var activeCategory: CarCategory = CarCategory.GT
+
+    val gripEnvelope = GripEnvelope()
+    private val defaultBrakeCeiling = BrakeCeiling()
 
     private var brakeCap = 1f
     private var throttleCap = 1f
@@ -60,6 +53,12 @@ class PedalEngine {
     private var lastPktSeq = -1L
     private var prevBetaTsMs = 0
 
+    private var lockStreak = 0
+    private var lastLockSeq = -1L
+    private var wasConfirmedLock = false
+    private var lockStartSpeed = 0f
+    private var lockStartNs = 0L
+
     fun reset() {
         brakeOut = 0f
         throttleOut = 0f
@@ -68,6 +67,9 @@ class PedalEngine {
         spinDetected = false
         understeerDetected = false
         trailBraking = false
+        confirmedLock = false
+        currentBrakeCap = 1f
+        brakeCeilingUpdated = false
         brakeCap = 1f
         throttleCap = 1f
         shapedThrottle = 0f
@@ -76,21 +78,28 @@ class PedalEngine {
         betaDot = 0f
         lastPktSeq = -1L
         prevBetaTsMs = 0
+        lockStreak = 0
+        lastLockSeq = -1L
+        wasConfirmedLock = false
+        lockStartSpeed = 0f
+        lockStartNs = 0L
+        gripEnvelope.reset()
     }
 
     /**
-     * Advances the pedal engine by one input tick.
-     *
-     * @param rawBrake driver LT in 0..1
-     * @param rawThrottle driver RT in 0..1
-     * @param rawSteer driver steering in -1..1
-     * @param dtSec tick delta in seconds
-     * @param t latest telemetry packet (nullable)
-     * @param telemetryFresh true when [t] is recent and raceOn != 0
-     * @param enabled true when pedal assist is enabled AND SessionGuard allows assists
-     * @param strength 0..1 blend between raw pedal and assist-modulated pedal
-     * @param shaping mode-specific brake peak & throttle ramp/peak
+     * Maps `brakeAssistScale` (0..1.5) onto the learned brake ceiling:
+     * 0 = off (1.0), 1.0 = at the learned cap, 1.5 = 0.04 under the learned cap.
      */
+    private fun scaleBrakeCeiling(rawCap: Float, brakeScale: Float): Float {
+        val s = brakeScale.coerceIn(0f, 1.5f)
+        if (s <= 0f || rawCap >= 1f) return 1f
+        return if (s <= 1f) {
+            (1f - (1f - rawCap) * s).coerceIn(0.25f, 1f)
+        } else {
+            (rawCap - (s - 1f) * 0.08f).coerceIn(0.25f, 1f)
+        }
+    }
+
     fun tick(
         rawBrake: Float,
         rawThrottle: Float,
@@ -103,13 +112,23 @@ class PedalEngine {
         shaping: PedalShaping = PedalShaping.PUSH,
         brakeScale: Float = 1f,
         throttleScale: Float = 1f,
-        category: CarCategory = CarCategory.AUTO
+        category: CarCategory = CarCategory.AUTO,
+        dataAgeOk: Boolean = true,
+        latencyMs: Int = -1,
+        nowNs: Long = 0L,
+        latencyEstimator: LatencyEstimator? = null,
+        brakeCeiling: BrakeCeiling? = defaultBrakeCeiling,
+        queueGrowthMs: Int = 0
     ) {
         val inBrake = rawBrake.coerceIn(0f, 1f)
         val inThrottle = rawThrottle.coerceIn(0f, 1f)
         val dt = dtSec.coerceIn(0.001f, 0.1f)
+        brakeCeilingUpdated = false
 
-        if (!enabled || !telemetryFresh || t == null || t.raceOn == 0) {
+        val effLateMs = max(latencyMs, queueGrowthMs)
+        if (!enabled || !telemetryFresh || t == null || t.raceOn == 0 ||
+            (!dataAgeOk && (effLateMs < 0 || effLateMs > 400))
+        ) {
             brakeOut = inBrake
             throttleOut = inThrottle
             brakeTrimmed = false
@@ -117,11 +136,17 @@ class PedalEngine {
             spinDetected = false
             understeerDetected = false
             trailBraking = false
+            confirmedLock = false
+            currentBrakeCap = 1f
             brakeCap = 1f
             throttleCap = 1f
             shapedThrottle = inThrottle
             hasPrevBeta = false
             betaDot = 0f
+            lockStreak = 0
+            wasConfirmedLock = false
+            lockStartSpeed = 0f
+            lockStartNs = 0L
             return
         }
 
@@ -131,8 +156,6 @@ class PedalEngine {
         val steerNorm = if (abs(rawSteer) > 0.05f) rawSteer else (t.steer / 127f)
         val absSteer = abs(steerNorm).coerceIn(0f, 1f)
 
-        // Speed-dependent downforce factor for aero categories (Formula / Prototype).
-        // High speed = downforce adds grip; low speed = mechanical grip dominates.
         val aeroFactor = if (effCat == CarCategory.FORMULA || effCat == CarCategory.PROTOTYPE) {
             ((speed - 25f) / 45f).coerceIn(0f, 1f)
         } else 0f
@@ -166,29 +189,73 @@ class PedalEngine {
                 else -> 0.45f
             }
             val yawActive = if (t.angVelY != 0f) abs(t.angVelY) > spinYawMin else abs(betaDot) > 0.35f
-            val spinningOut = abs(beta) > spinBetaMin && (beta * betaDot > 0f) && yawActive
-            spinDetected = spinningOut
+            spinDetected = abs(beta) > spinBetaMin && (beta * betaDot > 0f) && yawActive
         } else {
             hasPrevBeta = false
             betaDot = 0f
             spinDetected = false
         }
 
+        val s = strength.coerceIn(0f, 1f)
+        val bScale = brakeScale.coerceIn(0f, 1.5f)
+        val tScale = throttleScale.coerceIn(0f, 1.5f)
+        val learnedCap = scaleBrakeCeiling(brakeCeiling?.cap(t.game, effCat, speed) ?: 1f, bScale)
+
+        // ---- Degraded mode when dataAgeOk == false && effLateMs in 0..400 ----
+        if (!dataAgeOk) {
+            brakeCap = 1f
+            lockStreak = 0
+            confirmedLock = false
+            wasConfirmedLock = false
+            lockStartSpeed = 0f
+            lockStartNs = 0L
+            understeerDetected = false
+            trailBraking = false
+            currentBrakeCap = learnedCap
+
+            val assistedBrake = min(inBrake, learnedCap) * shaping.brakePeakMult.coerceIn(0.5f, 1.0f)
+            brakeOut = (inBrake + s * (assistedBrake - inBrake)).coerceIn(0f, 1f)
+            brakeTrimmed = brakeOut < inBrake - 0.02f
+
+            var targetThrottleCap = 1f
+            if (inThrottle > 0.05f && speed > 3f && spinDetected) {
+                val severity = ((abs(prevBeta) - 0.18f) * 1.8f + abs(betaDot) * 0.35f).coerceIn(0.2f, 0.85f)
+                targetThrottleCap = (1f - severity).coerceIn(0.60f, 0.90f)
+            }
+            val tRate = if (targetThrottleCap < throttleCap) 24f else 12f
+            throttleCap += (targetThrottleCap - throttleCap) * min(1f, tRate * dt)
+            val effThrottleCap = (1f - (1f - throttleCap) * tScale).coerceIn(0.60f, 1f)
+            val peakScaledThrottle = min(inThrottle, effThrottleCap) * shaping.throttlePeakMult.coerceIn(0.5f, 1.0f)
+            val ramp = shaping.throttleRampPerSec
+            shapedThrottle = if (ramp > 0f && peakScaledThrottle > shapedThrottle) {
+                min(peakScaledThrottle, shapedThrottle + ramp * dt)
+            } else {
+                peakScaledThrottle
+            }
+            throttleOut = (inThrottle + s * (shapedThrottle - inThrottle)).coerceIn(0f, 1f)
+            throttleTrimmed = throttleOut < inThrottle - 0.02f
+            return
+        }
+
+        // ---- Update GripEnvelope on fresh data (Section 7F) ----
+        gripEnvelope.update(speed, abs(t.accX), dt, dataAgeOk = true, spinDetected = spinDetected)
+
         // ---- 2. Trail-braking & understeer detection ----
         val frontSlipAng = max(abs(t.slipFL), abs(t.slipFR))
         val rearSlipAng = max(abs(t.slipRL), abs(t.slipRR))
-        val latDemand = (abs(t.accX) / 14f).coerceIn(0f, 1.2f)
+        val latEnv = gripEnvelope.envelope(speed)
+        val latDemand = if (gripEnvelope.isLearned(speed)) (abs(t.accX) / latEnv).coerceIn(0f, 1.5f) else 0f
         val frontCombinedRaw = max(t.combinedFL, t.combinedFR)
         val rearCombinedRaw = max(t.combinedRL, t.combinedRR)
         val frontCombined = if (frontCombinedRaw > 0f) frontCombinedRaw else {
             val fLong = max(abs(t.ratioFL), abs(t.ratioFR))
             val fLat = max(frontSlipAng * 3.5f, latDemand)
-            kotlin.math.hypot(fLong, fLat)
+            hypot(fLong, fLat)
         }
         val rearCombined = if (rearCombinedRaw > 0f) rearCombinedRaw else {
             val rLong = max(abs(t.ratioRL), abs(t.ratioRR))
             val rLat = max(rearSlipAng * 3.5f, latDemand)
-            kotlin.math.hypot(rLong, rLat)
+            hypot(rLong, rLat)
         }
 
         val isTrailBraking = inBrake > 0.05f && (absSteer > 0.15f || abs(t.accX) > 3.5f || frontSlipAng > 0.18f)
@@ -196,33 +263,64 @@ class PedalEngine {
 
         val understeerSlipDiff = if (effCat == CarCategory.TOURING || effCat == CarCategory.ROAD) 0.08f else 0.10f
         val isUndersteer = speed > 8f && absSteer > 0.18f &&
-            (frontCombined > 1.05f || frontSlipAng > 0.16f) && (frontSlipAng > rearSlipAng + understeerSlipDiff)
+            (frontCombined > 1.08f || frontSlipAng > 0.16f) && (frontSlipAng > rearSlipAng + understeerSlipDiff)
         understeerDetected = isUndersteer
 
-        // ---- 3. Brake-lock prevention & trail-brake friction-circle release ----
+        // ---- 3. Debounced lock detection, BrakeCeiling learning & reactive safety net (Section 7E) ----
         var targetBrakeCap = 1f
-        if (inBrake > 0.05f && speed > 5f) {
-            val lockThresh = when (effCat) {
-                CarCategory.FORMULA -> if (isTrailBraking) -0.11f else (-0.13f - 0.04f * aeroFactor)
-                CarCategory.PROTOTYPE -> if (isTrailBraking) -0.11f else (-0.15f - 0.03f * aeroFactor)
-                CarCategory.GT -> if (isTrailBraking) -0.09f else -0.13f
-                CarCategory.TOURING -> if (isTrailBraking) -0.10f else -0.14f
-                CarCategory.ROAD -> if (isTrailBraking) -0.08f else -0.12f
-                CarCategory.RALLY -> if (isTrailBraking) -0.18f else -0.24f
-                CarCategory.AUTO -> if (isTrailBraking) -0.11f else -0.16f
-            }
-            val minRatio = min(min(t.ratioFL, t.ratioFR), min(t.ratioRL, t.ratioRR))
-            val minWheelSpd = min(
-                min(abs(t.wheelSpeedFL), abs(t.wheelSpeedFR)),
-                min(abs(t.wheelSpeedRL), abs(t.wheelSpeedRR))
-            )
-            val hasWheels = t.wheelSpeedFL != 0f || t.wheelSpeedFR != 0f || t.wheelSpeedRL != 0f || t.wheelSpeedRR != 0f
-            // Full wheel lock at speed (wheel speed near 0 while car > 10 m/s, or deep slip ratio < -0.50)
-            val fullLock = speed > 10f && ((minWheelSpd < 2.0f && hasWheels) || minRatio < -0.50f)
+        val lockThresh = when (effCat) {
+            CarCategory.FORMULA -> if (isTrailBraking) -0.11f else (-0.13f - 0.04f * aeroFactor)
+            CarCategory.PROTOTYPE -> if (isTrailBraking) -0.11f else (-0.15f - 0.03f * aeroFactor)
+            CarCategory.GT -> if (isTrailBraking) -0.09f else -0.13f
+            CarCategory.TOURING -> if (isTrailBraking) -0.10f else -0.14f
+            CarCategory.ROAD -> if (isTrailBraking) -0.08f else -0.12f
+            CarCategory.RALLY -> if (isTrailBraking) -0.18f else -0.24f
+            CarCategory.AUTO -> if (isTrailBraking) -0.11f else -0.16f
+        }
+        val minRatio = min(min(t.ratioFL, t.ratioFR), min(t.ratioRL, t.ratioRR))
+        val minWheelSpd = min(
+            min(abs(t.wheelSpeedFL), abs(t.wheelSpeedFR)),
+            min(abs(t.wheelSpeedRL), abs(t.wheelSpeedRR))
+        )
+        val hasWheels = t.wheelSpeedFL != 0f || t.wheelSpeedFR != 0f || t.wheelSpeedRL != 0f || t.wheelSpeedRR != 0f
+        val wheelLockSignal = speed > 10f && ((hasWheels && minWheelSpd < 0.7f * speed) || minRatio < lockThresh)
 
-            if (fullLock) {
+        if (t.seq != lastLockSeq || t.seq == 0L) {
+            lastLockSeq = t.seq
+            if (inBrake > 0.05f && wheelLockSignal) {
+                if (lockStreak == 0) {
+                    lockStartSpeed = speed
+                    lockStartNs = nowNs
+                }
+                if (lockStreak < 10) lockStreak++
+            } else {
+                lockStreak = 0
+                lockStartSpeed = 0f
+                lockStartNs = 0L
+            }
+        }
+        confirmedLock = lockStreak >= 3
+
+        if (confirmedLock && !wasConfirmedLock && brakeCeiling != null && latencyMs >= 0) {
+            val refNs = if (lockStartNs > 0L) lockStartNs else nowNs
+            val targetNs = if (refNs > 0L) refNs - latencyMs * 1_000_000L else 0L
+            val brakeAtLockStart = latencyEstimator?.sentBrakeAt(targetNs, inBrake) ?: inBrake
+            val learnSpeed = if (lockStartSpeed > 0f) lockStartSpeed else speed
+            if (brakeCeiling.onConfirmedLock(t.game, effCat, learnSpeed, brakeAtLockStart)) {
+                brakeCeilingUpdated = true
+            }
+        } else if (inBrake > 0.05f && speed > 10f && !confirmedLock && brakeCeiling != null && latencyMs >= 0) {
+            if (brakeCeiling.onCleanBraking(t.game, effCat, speed, inBrake, dt)) {
+                brakeCeilingUpdated = true
+            }
+        }
+        wasConfirmedLock = confirmedLock
+
+        if (inBrake > 0.05f && speed > 5f) {
+            val deepLock = speed > 10f && ((minWheelSpd < 2.0f && hasWheels) || minRatio < -0.50f)
+            if (confirmedLock && deepLock) {
                 targetBrakeCap = min(targetBrakeCap, if (effCat == CarCategory.RALLY) 0.55f else 0.30f)
-            } else if (minRatio < lockThresh) {
+            } else if (confirmedLock && minRatio < lockThresh) {
                 val excess = (lockThresh - minRatio).coerceIn(0f, 0.6f)
                 val gain = when (effCat) {
                     CarCategory.FORMULA, CarCategory.PROTOTYPE -> 2.4f
@@ -232,18 +330,16 @@ class PedalEngine {
                 targetBrakeCap = min(targetBrakeCap, (1f - excess * gain).coerceIn(0.30f, 0.96f))
             }
 
-            // Friction-circle trail-brake taper: as steering rises and front load nears peak, ease brake
             if (isTrailBraking && effCat != CarCategory.RALLY) {
-                if (frontCombined > 1.04f) {
-                    val scrub = (frontCombined - 1.04f).coerceIn(0f, 0.5f)
+                if (frontCombined > 1.08f) {
+                    val scrub = (frontCombined - 1.08f).coerceIn(0f, 0.5f)
                     targetBrakeCap = min(targetBrakeCap, (1f - scrub * 0.55f).coerceIn(0.62f, 0.95f))
-                } else if (absSteer > 0.35f && frontCombined > 0.88f) {
+                } else if (absSteer > 0.35f && frontCombined > 0.92f) {
                     val steerLoad = ((absSteer - 0.35f) * 0.35f).coerceIn(0f, 0.22f)
                     targetBrakeCap = min(targetBrakeCap, (1f - steerLoad).coerceIn(0.75f, 0.96f))
                 }
             }
             if (spinDetected) {
-                // Heavy trail-braking during active oversteer unloads the rear further
                 targetBrakeCap = min(targetBrakeCap, 0.72f)
             }
             if (isUndersteer) {
@@ -264,7 +360,7 @@ class PedalEngine {
         val brakeRate = if (targetBrakeCap < brakeCap) brakeAttack else brakeRelease
         brakeCap += (targetBrakeCap - brakeCap) * min(1f, brakeRate * dt)
 
-        // ---- 4. Throttle traction control, spin management & friction-circle unwind ----
+        // ---- 4. Throttle traction control, spin management & friction-circle unwind (Section 7F) ----
         var targetThrottleCap = 1f
         val isStraight = absSteer < 0.15f && abs(t.accX) < 5.0f && !spinDetected
         if (inThrottle > 0.05f && speed > 3f) {
@@ -288,14 +384,13 @@ class PedalEngine {
                 val gain = if (effCat == CarCategory.RALLY) 0.9f else 1.3f
                 targetThrottleCap = min(targetThrottleCap, (1f - excess * gain).coerceIn(0.35f, 0.96f))
             }
-            // Only apply synthetic rearCombined cap when cornering or when game provides native combined slip
-            if (rearCombined > 1.05f && effCat != CarCategory.RALLY && (!isStraight || rearCombinedRaw > 0f)) {
-                val excess = (rearCombined - 1.05f).coerceIn(0f, 0.6f)
+            val combThresh = if (rearCombinedRaw > 0f) 1.05f else 1.08f
+            if (rearCombined > combThresh && effCat != CarCategory.RALLY && (!isStraight || rearCombinedRaw > 0f)) {
+                val excess = (rearCombined - combThresh).coerceIn(0f, 0.6f)
                 targetThrottleCap = min(targetThrottleCap, (1f - excess * 0.7f).coerceIn(0.45f, 0.96f))
             }
-            // Friction-circle steering-unwind throttle cap: more steering = less spare grip for power
             if (effCat != CarCategory.RALLY && speed > 6f && absSteer > 0.38f &&
-                (frontCombined > 0.92f || rearCombined > 0.92f || frontSlipAng > 0.14f)
+                (frontCombined > 1.08f || rearCombined > 1.08f || frontSlipAng > 0.14f)
             ) {
                 val steerDemand = ((absSteer - 0.38f) * 0.45f).coerceIn(0f, 0.28f)
                 targetThrottleCap = min(targetThrottleCap, (1f - steerDemand).coerceIn(0.72f, 0.95f))
@@ -326,11 +421,10 @@ class PedalEngine {
         val throttleRate = if (targetThrottleCap < throttleCap) throttleAttack else throttleRelease
         throttleCap += (targetThrottleCap - throttleCap) * min(1f, throttleRate * dt)
 
-        // ---- 5. Blend with strength & apply Section 4 mode shaping ----
-        val s = strength.coerceIn(0f, 1f)
-        val bScale = brakeScale.coerceIn(0f, 1.5f)
-        val tScale = throttleScale.coerceIn(0f, 1.5f)
-        val effBrakeCap = (1f - (1f - brakeCap) * bScale).coerceIn(0.25f, 1f)
+        // ---- 5. Blend with strength & apply mode shaping ----
+        val reactiveBrakeCap = (1f - (1f - brakeCap) * bScale).coerceIn(0.25f, 1f)
+        val effBrakeCap = min(learnedCap, reactiveBrakeCap)
+        currentBrakeCap = effBrakeCap
         val effThrottleCap = (1f - (1f - throttleCap) * tScale).coerceIn(0.20f, 1f)
 
         val assistedBrake = min(inBrake, effBrakeCap) * shaping.brakePeakMult.coerceIn(0.5f, 1.0f)

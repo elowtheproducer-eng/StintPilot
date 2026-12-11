@@ -74,4 +74,15 @@ class StintSessionLogTest {
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         assertTrue("event() blocked for ${elapsedMs}ms", elapsedMs < 15L)
     }
+
+    @Test fun fullRingDropsAndCountsAndHeaderIncludesV2Columns() {
+        val log = StintSessionLog(ByteArrayOutputStream(), ByteArrayOutputStream(), "x")
+        assertTrue(StintSessionLog.PACKET_HEADER.contains("game_time_ms,frame_id,latency_ms,queue_growth_ms,data_age_ok,assist_enabled,brake_cap"))
+        assertTrue(StintSessionLog.PACKET_HEADER.contains("pit_status,pit_stops,tyre_age,tyre_compound,game_fuel_laps"))
+
+        for (i in 1..StintSessionLog.QUEUE + 25) {
+            log.packet(row(i.toLong()))
+        }
+        assertEquals(25L, log.packetsDropped)
+    }
 }

@@ -34,7 +34,7 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 
 ## Game facts used so far
 - Forza Data Out: sled block identical across titles; dash block shifted +12 bytes in Horizon (324 bytes, FH6 single fixed 324-byte format); Forza Motorsport 2023 is 331 bytes and adds tire wear (4 floats at 311) and track ordinal at 327. Forza sends no online flag.
-- EA F1 (2019–2025 base & 2026 Season Pack): 29-byte header (`packetFormat` 2025 vs 2026), session packet carries `networkGame` (status/damage/lap/session parsing deferred).
+- EA F1 (2019–2025+): 29-byte header (`packetFormat` 2023+); Section 7 adds size-gated F1 25 (`packetFormat == 2025` only) parsing for Session (ID 1, 753 B, `networkGame` at byte 154), Lap Data (ID 2, 1285 B, stride 57), Car Status (ID 7, 1239 B, stride 55), and Car Damage (ID 10, 1041 B, stride 46).
 - TTS APIs for Voice Bank: Speechify (`/v1/audio/speech`), ElevenLabs (`/v1/text-to-speech/{voice_id}`), OpenAI (`/v1/audio/speech`).
 
 ## Stint reset and voice bank (Section 3)
@@ -45,7 +45,7 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 - Bank lives in a user-selected folder, independent of app version/package storage (a v1 bank works in v9).
   On select/load, scan against this version's manifest (`VoiceLines`) and offer to generate only missing lines.
 - No drift recorder: this app is not for drifting.
-- Label every zip by section: `StintPilot-section<N>.zip` (Sections 1–6 are complete).
+- Label every zip by section: `StintPilot-section<N>.zip` (Sections 1–7 are complete).
 
 ## Race HUD (Section 5)
 - `RaceHud` (top-left forecast card, top-right single-player switch and Pedal assist toggle, bottom three large mode cards).
@@ -57,3 +57,10 @@ low-latency input loop and UDP telemetry, repurposed from drifting into a drivin
 ## Input priority & zero-lag hardening
 - Throttle, brake, steering, and `InputChannel.submitAndPump(...)` always run first on `drift-input` (`THREAD_PRIORITY_URGENT_AUDIO`) with zero allocations, zero locks, zero `SharedPreferences` I/O, and zero audio Binder IPC.
 - Voice callouts (`VoicePlayer`) run on a background thread (`stint-voice-audio`) so they never stall `dispatchGenericMotionEvent` on the UI thread, and `CenterClickAudio` runs `AudioTrack` IPC on `stint-click-audio`.
+
+## Section 7 — Latency Gate, F1 Data & Predictive Pedal Assists
+- **Data age (`LatencyEstimator`):** Measures pedal echo lag (median of last 8 edge crossings) and clock queue growth (`arrivalMs - gameMs`). Pauses reactive assists above 150 ms with 2 s < 100 ms hysteresis; `HudModel` shows `TELEMETRY LATE x.x s — ASSISTS PAUSED` and `VoiceLines` adds `telemetry_late`.
+- **Receiver (`TelemetryReceiver`):** Drains all queued UDP packets per wake before publishing once, filters self-test packets per datagram, uses 64 KB `RECV_BUF_BYTES`, promotes the active probe socket before stopping old primary/other probes 3 s after first external packet, runs at `THREAD_PRIORITY_URGENT_DISPLAY`, and exposes sender/broadcast (`unknown` when indeterminate)/F1 packet-rate stats.
+- **Zero-alloc fixes:** `PedalShapingCache` refreshes only on `DriftTuning` change; `StintSessionLog` uses a preallocated 8192-slot ring (`logPacket`) with zero heap allocation on `drift-input`.
+- **Predictive assists (`BrakeCeiling`, `GripEnvelope`):** 16-bin speed-indexed brake ceiling (3-packet lock debounce, aero monotone smoothing, persisted in `GameProfileStore`) and 16-bin lateral grip envelope replacing `|accX|/14` with 1.08 deadband.
+- **Log v2 & Analyzer:** `log_version=2` columns, `stintpilot_hex_<stamp>.txt` (first 3 packets per F1 ID, 64 KB cap), health/latency/parse events, and `tools/analyze_log.py` latency gate + per-lap table.

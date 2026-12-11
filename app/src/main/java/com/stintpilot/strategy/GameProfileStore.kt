@@ -1,5 +1,7 @@
 package com.stintpilot.strategy
 
+import com.stintpilot.assist.BrakeCeiling
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -16,6 +18,7 @@ data class GameProfileOverride(
 class GameProfileStore {
     private val overrides = HashMap<String, GameProfileOverride>()
     val learner = ModeMultiplierLearner()
+    val brakeCeiling = BrakeCeiling()
 
     fun effectiveProfile(kind: Int): GameProfile = applyOverride(GameProfiles.forKind(kind))
 
@@ -63,6 +66,16 @@ class GameProfileStore {
         }
         put("overrides", ovObj)
         put("learned", learner.toJson())
+        val bcObj = JSONObject()
+        val buf = FloatArray(BrakeCeiling.BINS)
+        for (s in 0 until brakeCeiling.slotCount) {
+            if (brakeCeiling.exportSlot(s, buf)) {
+                val ja = JSONArray()
+                for (v in buf) ja.put(v.toDouble())
+                bcObj.put(brakeCeiling.slotKey(s), ja)
+            }
+        }
+        put("brakeCeilings", bcObj)
     }.toString()
 
     fun loadFromJsonString(json: String) {
@@ -85,5 +98,20 @@ class GameProfileStore {
             }
         }
         root.optJSONObject("learned")?.let { learner.loadFromJson(it) }
+        root.optJSONObject("brakeCeilings")?.let { bcObj ->
+            brakeCeiling.clearAllSilent()
+            val buf = FloatArray(BrakeCeiling.BINS)
+            val keys = bcObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val ja = bcObj.optJSONArray(k) ?: continue
+                val n = minOf(BrakeCeiling.BINS, ja.length())
+                for (i in 0 until n) {
+                    buf[i] = ja.optDouble(i, BrakeCeiling.MAX_CAP.toDouble()).toFloat()
+                }
+                brakeCeiling.importSlot(k, buf, n)
+            }
+            brakeCeiling.dirty = false
+        }
     }
 }

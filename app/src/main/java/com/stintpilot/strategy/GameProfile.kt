@@ -34,7 +34,8 @@ data class GameProfile(
     /** Fraction of the tank always kept in hand when predicting the fuel-out lap. */
     val fuelReserve: Float,
     /** Value of the game's lap counter on the first lap (Forza counts from 0). */
-    val lapCounterBase: Int
+    val lapCounterBase: Int,
+    val hasPitSignals: Boolean = false
 ) {
     val tireSupported: Boolean get() = tireWearScale != TireWearScale.NONE
 
@@ -65,12 +66,12 @@ object GameProfiles {
         fuelSupported = false, fuelReserve = 0f, lapCounterBase = 0
     )
 
-    /** F1 reports wear in percent with a sharper cliff. Fuel/wear parsing arrives in section 2. */
+    /** F1 reports wear in percent with a sharper cliff (cliff 0.70 / dead 0.85 / prior 0.07 to be set from real wear logs). */
     val F1 = GameProfile(
         id = "f1", name = "EA F1", kind = GameKind.F1,
         tireWearScale = TireWearScale.PERCENT,
         tireCliffWear = 0.70f, tireDeadWear = 0.85f, tireCurvePrior = 0.07f,
-        fuelSupported = true, fuelReserve = 0.03f, lapCounterBase = 1
+        fuelSupported = true, fuelReserve = 0.03f, lapCounterBase = 1, hasPitSignals = true
     )
 
     val DIRT = GameProfile(

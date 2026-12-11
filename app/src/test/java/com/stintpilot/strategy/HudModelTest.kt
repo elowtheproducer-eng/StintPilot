@@ -3,6 +3,7 @@ package com.stintpilot.strategy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import com.stintpilot.voice.VoiceLines
 import org.junit.Test
 
 class HudModelTest {
@@ -111,5 +112,48 @@ class HudModelTest {
     @Test
     fun modeCardsCoverEveryModeOnceInOrder() {
         assertEquals(StrategyMode.values().toList(), HudModel.modeCards.map { it.mode })
+    }
+
+    @Test
+    fun telemetryLateHeadlineTakesPriorityOverBoxAndHasVoiceLine() {
+        val f = fc(fuelLaps = 1f, tireLaps = 0.5f, lap = 12, pitBy = 12)
+        val r = HudModel.readout(f, latencyMs = 2400, assistsPausedLate = true)
+        assertEquals("TELEMETRY LATE 2.4 s — ASSISTS PAUSED", r.headline)
+        assertEquals(Urgency.CRITICAL, r.headlineUrgency)
+        assertTrue("telemetry_late" in VoiceLines.all)
+    }
+
+    @Test
+    fun udpSetupSummaryFormatsUnicastAndBroadcastHint() {
+        val uni = HudModel.udpSetupSummary("192.168.1.42:20777", isBroadcast = false, pps = 60, latencyMs = 45)
+        assertEquals("From 192.168.1.42:20777, unicast, 60 pkt/s, latency 45 ms", uni.line)
+        assertEquals(null, uni.broadcastHint)
+
+        val bcast = HudModel.udpSetupSummary("192.168.1.255:20777", isBroadcast = true, pps = 60, latencyMs = -1)
+        assertEquals("From 192.168.1.255:20777, broadcast, 60 pkt/s, latency -", bcast.line)
+        assertEquals("Turn off UDP Broadcast Mode in game and send to this phone's IP", bcast.broadcastHint)
+    }
+
+    @Test
+    fun telemetryLateUsesMaxOfLatencyAndQueueGrowth() {
+        val f = fc(fuelLaps = 1f, tireLaps = 0.5f, lap = 12, pitBy = 12)
+        val r = HudModel.readout(f, latencyMs = 50, assistsPausedLate = true, queueGrowthMs = 1200)
+        assertEquals("TELEMETRY LATE 1.2 s — ASSISTS PAUSED", r.headline)
+    }
+
+    @Test
+    fun udpSetupSummaryShowsUnknownWhenBroadcastIsNull() {
+        val unk = HudModel.udpSetupSummary("192.168.1.42:20777", isBroadcast = null, pps = 60, latencyMs = 45)
+        assertEquals("From 192.168.1.42:20777, unknown, 60 pkt/s, latency 45 ms", unk.line)
+        assertEquals(null, unk.broadcastHint)
+    }
+
+    @Test
+    fun udpSetupSummaryShowsBroadcastHintWhenLatencyOrQueueGrowthExceeds150Ms() {
+        val highLat = HudModel.udpSetupSummary("192.168.1.42:20777", isBroadcast = null, pps = 60, latencyMs = 151)
+        assertEquals("Turn off UDP Broadcast Mode in game and send to this phone's IP", highLat.broadcastHint)
+
+        val highQueue = HudModel.udpSetupSummary("192.168.1.42:20777", isBroadcast = null, pps = 60, latencyMs = 45, queueGrowthMs = 151)
+        assertEquals("Turn off UDP Broadcast Mode in game and send to this phone's IP", highQueue.broadcastHint)
     }
 }

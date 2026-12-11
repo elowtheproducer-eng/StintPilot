@@ -1,6 +1,9 @@
 package com.stintpilot.telemetry
 
 import com.stintpilot.assist.AssistTuning
+import com.stintpilot.strategy.SessionGuard
+import com.stintpilot.strategy.StintHub
+import com.stintpilot.strategy.StintSessionLog
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -9,29 +12,30 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 import java.net.StandardProtocolFamily
+import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
 import java.util.concurrent.CopyOnWriteArrayList
 
 enum class ReceiverState { STOPPED, STARTING, LISTENING, ERROR }
 
+internal data class DrainedPacket(
+    val data: ByteArray,
+    val len: Int,
+    val from: InetAddress?,
+    val fromPort: Int
+)
+
 /**
- * Listens for racing game "Data Out" UDP telemetry packets and publishes each usable packet into a
+ * Listens for racing game "Data Out" UDP telemetry packets and publishes each usable batch into a
  * ring of preallocated [ForzaTelemetry] buffers with a single volatile swap.
  * The input thread only ever reads [latest]; it never blocks on this class.
- *
- * By default ([bindIp] empty), binds to IPv4 wildcard `0.0.0.0` so packets arriving on Wi-Fi,
- * hotspot, or broadcast are all received regardless of interface. If [bindIp] is specified and
- * fails to bind (e.g. IP changed), falls back to `0.0.0.0` instead of failing.
- *
- * Besides the configured port it also listens on common Xbox racing game UDP ports ([PROBE_PORTS])
- * when [listenOnExtraPorts] is true; [lastExternalPort] says which port the last packet arrived on.
- *
- * Never throws on socket problems: they are reported through [state] and [errorMessage].
  */
-class TelemetryReceiver {
+class TelemetryReceiver(
+    private val clockNs: () -> Long = System::nanoTime
+) {
     companion object {
         private const val BUFFER_COUNT = 4
-        private const val RECV_BUF_BYTES = 1 shl 18
+        const val RECV_BUF_BYTES = 1 shl 16 // 64 KB
         private const val PACKET_BUF_BYTES = 4096
         private const val SOCKET_TIMEOUT_MS = 200
         private const val PROBE_TIMEOUT_MS = 500
@@ -39,14 +43,13 @@ class TelemetryReceiver {
         private const val JOIN_MS = 800L
         private const val PROBE_JOIN_MS = 100L
         private const val SAMPLE_INTERVAL_NS = 500_000_000L
+        const val PROBE_SHUTDOWN_DELAY_NS = 3_000_000_000L // 3 s
         private const val HEX_BYTES = 24
         private val WILDCARD_IPV4: InetAddress = InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))
         private val IPV4_REGEX = Regex("""\d{1,3}(\.\d{1,3}){3}""")
 
-        /** Switch for the extra listening ports below. */
         @JvmField @Volatile var listenOnExtraPorts: Boolean = true
 
-        /** Common Xbox Series X racing game telemetry ports. The configured port is always listened on too. */
         @JvmField val PROBE_PORTS: IntArray = intArrayOf(
             20440, 20777, 20778, 5606, 9999, 8888, 8000, 7777, 6000, 5555, 5400, 4444, 1234, 12345, 10000, 4843, 9000, 30000, 50000
         )
@@ -66,7 +69,6 @@ class TelemetryReceiver {
         private set
     @Volatile var lastPacketNs: Long = 0L
         private set
-    /** Length of the last datagram that did not come from our own self-test. */
     @Volatile var lastLength: Int = 0
         private set
     @Volatile var acceptedCount: Long = 0L
@@ -75,62 +77,66 @@ class TelemetryReceiver {
         private set
     @Volatile var lastRejectReason: String = ""
         private set
-    /** Every datagram that reached any of our sockets, including our own self-test. 0 means nothing arrives at all. */
     @Volatile var receivedCount: Long = 0L
         private set
-    /** Datagrams that did NOT come from our own self-test, i.e. from the Xbox (or anything else on the network). */
     @Volatile var externalCount: Long = 0L
         private set
     @Volatile var lastSender: String = ""
         private set
     @Volatile var lastExternalSender: String = ""
         private set
+    /** null when broadcast vs unicast cannot be determined from the socket's source address. */
+    @Volatile var lastSenderBroadcast: Boolean? = null
+        private set
     @Volatile var lastExternalLength: Int = 0
         private set
-    /** Local port the last external datagram arrived on (the configured port, or one of [PROBE_PORTS]). */
     @Volatile var lastExternalPort: Int = 0
         private set
-    /** First bytes of the last external datagram in hex, refreshed twice a second. */
     @Volatile var lastHeadHex: String = ""
         private set
     @Volatile var boundTo: String = ""
         private set
-    /** How many extra probe ports are bound (can be fewer than [PROBE_PORTS] when another app owns some). */
     @Volatile var probePortsBound: Int = 0
         private set
     @Volatile var selfTestResult: String = ""
         private set
+    @Volatile var drainedPerWake: Int = 0
+        private set
+    @Volatile var maxDrain: Int = 0
+        private set
 
-    /** Optional phone IPv4 address typed by the user. Empty = listen on every interface (0.0.0.0). */
+    @JvmField val f1PacketRates = IntArray(16)
+    private val f1WindowCounts = IntArray(16)
+    private val f1HexCaptured = IntArray(16)
+
     @Volatile var bindIp: String = ""
         private set
+
+    @Volatile var stintHub: StintHub? = null
+    @Volatile var stintLog: StintSessionLog? = null
 
     @Volatile private var selfPort: Int = 0
     private var worker: Worker? = null
     private val probes = CopyOnWriteArrayList<Worker>()
 
-    // Shared publish state, only touched under rxLock (all sockets feed the same ring)
     private val rxLock = Any()
     private var nextIdx = 0
     private var seq = 0L
-    private var windowStartNs = System.nanoTime()
+    private var windowStartNs = clockNs()
     private var windowCount = 0
     private var lastSenderNs = 0L
     private var lastSampleNs = 0L
+    private var firstExternalNs = 0L
+    @Volatile var probesStoppedAfterArrival: Boolean = false
+        private set
 
-    /** The extra ports that are actually bound right now. */
     fun boundProbePorts(): List<Int> = probes.filter { it.bound && it.alive }.map { it.workerPort }
 
-    /** True when packets are arriving: listening and the last accepted packet is under 1 s old. */
     fun isLive(nowNs: Long): Boolean {
         val last = lastPacketNs
         return state == ReceiverState.LISTENING && last != 0L && (nowNs - last) in 0..LIVE_WINDOW_NS
     }
 
-    /**
-     * Starts listening on [newPort]. Calling it again with the port already running is a no-op;
-     * a different port restarts cleanly. The bind happens on the worker thread, so watch [state].
-     */
     @Synchronized
     fun start(newPort: Int) {
         val running = worker
@@ -160,12 +166,6 @@ class TelemetryReceiver {
         t.start()
     }
 
-    /**
-     * Sends a synthetic packet to this app's own port (127.0.0.1 and each address in [localIps]) and
-     * reports which ones arrive. Proves socket, bind and parser independently of the Xbox. Blocking
-     * (about 0.4 s per target): call from a background thread. Test packets are counted in
-     * [receivedCount] but never published and never counted as [externalCount].
-     */
     fun selfTest(localIps: List<String>) {
         val p = port
         if (state != ReceiverState.LISTENING) {
@@ -183,8 +183,8 @@ class TelemetryReceiver {
                     val before = receivedCount
                     val ok = try {
                         s.send(DatagramPacket(payload, payload.size, InetAddress.getByName(target), p))
-                        val end = System.nanoTime() + 400_000_000L
-                        while (receivedCount == before && System.nanoTime() < end) Thread.sleep(10)
+                        val end = clockNs() + 400_000_000L
+                        while (receivedCount == before && clockNs() < end) Thread.sleep(10)
                         receivedCount > before
                     } catch (e: Exception) {
                         false
@@ -200,7 +200,6 @@ class TelemetryReceiver {
         selfTestResult = sb.toString().trim()
     }
 
-    /** Sets port and the optional phone IP to listen on. Empty IP = all interfaces (0.0.0.0). */
     @Synchronized
     fun configure(newPort: Int, newBindIp: String) {
         val b = newBindIp.trim()
@@ -218,11 +217,6 @@ class TelemetryReceiver {
         state = ReceiverState.STOPPED
     }
 
-    /**
-     * Closes every socket and binds them again on the current port. Used when the phone's addresses change
-     * (Wi-Fi/hotspot switched off/on) so no socket is left attached to an interface that went away.
-     * Does nothing if the receiver was never started. Blocks up to about a second: never call on UI thread.
-     */
     @Synchronized
     fun restart() {
         val p = port
@@ -270,29 +264,88 @@ class TelemetryReceiver {
             externalCount = 0L
             lastSender = ""
             lastExternalSender = ""
+            lastSenderBroadcast = null
             lastExternalLength = 0
             lastExternalPort = 0
             lastHeadHex = ""
             boundTo = ""
             probePortsBound = 0
-            windowStartNs = System.nanoTime()
+            drainedPerWake = 0
+            maxDrain = 0
+            f1PacketRates.fill(0)
+            f1WindowCounts.fill(0)
+            f1HexCaptured.fill(0)
+            windowStartNs = clockNs()
             windowCount = 0
             lastSenderNs = 0L
             lastSampleNs = 0L
+            firstExternalNs = 0L
+            probesStoppedAfterArrival = false
         }
     }
 
-    /** Rolls the packets-per-second window; called on every loop pass of the main worker, also while idle. */
-    private fun rollWindow() {
+    fun rollWindow(nowNs: Long = clockNs()) {
         synchronized(rxLock) {
-            val t = System.nanoTime()
-            val elapsed = t - windowStartNs
+            val elapsed = nowNs - windowStartNs
             if (elapsed >= 1_000_000_000L) {
                 packetsPerSec = ((windowCount * 1_000_000_000L + elapsed / 2) / elapsed).toInt()
                 windowCount = 0
-                windowStartNs = t
+                for (i in 0 until 16) {
+                    f1PacketRates[i] = ((f1WindowCounts[i] * 1_000_000_000L + elapsed / 2) / elapsed).toInt()
+                    f1WindowCounts[i] = 0
+                }
+                windowStartNs = nowNs
             }
         }
+        checkProbeShutdown(nowNs)
+    }
+
+    /**
+     * Stops extra probe sockets 3 s after the first external packet arrives on a port.
+     * If traffic arrived on a probe port, promotes that probe to [worker] and detaches its
+     * [Worker.owner] reference BEFORE stopping the old primary worker so the kept listener stays alive.
+     */
+    @Synchronized
+    fun checkProbeShutdown(nowNs: Long = clockNs()) {
+        val firstNs: Long
+        val keepPort: Int
+        synchronized(rxLock) {
+            if (probesStoppedAfterArrival) return
+            firstNs = firstExternalNs
+            keepPort = lastExternalPort
+            if (firstNs == 0L || keepPort == 0) return
+            if (nowNs - firstNs < PROBE_SHUTDOWN_DELAY_NS) return
+            probesStoppedAfterArrival = true
+        }
+
+        val oldPrimary = worker
+        val keptProbe = probes.firstOrNull { it.workerPort == keepPort && it.alive }
+        if (oldPrimary != null && oldPrimary.workerPort != keepPort && keptProbe != null) {
+            // Promote keptProbe before stopping oldPrimary so keptProbe.running() never sees owner.alive == false
+            keptProbe.owner = null
+            keptProbe.primary = true
+            keptProbe.isWindowOwner = true
+            worker = keptProbe
+            probes.remove(keptProbe)
+            boundTo = "0.0.0.0:$keepPort"
+            oldPrimary.alive = false
+            runCatching { oldPrimary.socket?.close() }
+            runCatching { oldPrimary.channel?.close() }
+        }
+
+        val toStop = ArrayList<Worker>()
+        for (pw in probes) {
+            if (pw.workerPort != keepPort) {
+                pw.alive = false
+                runCatching { pw.socket?.close() }
+                runCatching { pw.channel?.close() }
+                toStop.add(pw)
+            } else {
+                pw.isWindowOwner = true
+            }
+        }
+        probes.removeAll(toStop.toSet())
+        probePortsBound = probes.count { it.bound && it.alive }
     }
 
     private fun isOwnSelfTest(from: InetAddress?, fromPort: Int): Boolean {
@@ -306,50 +359,111 @@ class TelemetryReceiver {
         }
     }
 
-    /** One datagram from any of our sockets. Everything lands here so the counters and the ring stay consistent. */
-    private fun handle(buf: ByteArray, len: Int, from: InetAddress?, fromPort: Int, localPort: Int) {
-        val own = isOwnSelfTest(from, fromPort)
+    internal fun processBatch(
+        packets: List<DrainedPacket>,
+        localPort: Int,
+        nowNs: Long = clockNs(),
+        broadcastOverride: Boolean? = null
+    ) {
+        if (packets.isEmpty()) return
         synchronized(rxLock) {
-            val now = System.nanoTime()
-            if (now - lastSenderNs > SAMPLE_INTERVAL_NS) {
-                lastSenderNs = now
-                lastSender = "${from?.hostAddress}:$fromPort"
-            }
-            if (own) {
-                receivedCount++
-                return
-            }
-
-            lastLength = len
-            lastExternalLength = len
-            lastExternalPort = localPort
-            if (now - lastSampleNs > SAMPLE_INTERVAL_NS) {
-                lastSampleNs = now
-                lastExternalSender = "${from?.hostAddress}:$fromPort"
-                lastHeadHex = hexHead(buf, len)
-            }
-
             val out = buffers[nextIdx]
-            if (latest.game == GameKind.F1 && ForzaPacket.isF1Packet(buf, len)) {
-                out.copyFrom(latest)
+            var baseLoaded = false
+            var anyUsable = false
+            var extAdded = 0
+            var selfAdded = 0
+
+            for (pkt in packets) {
+                if (nowNs - lastSenderNs > SAMPLE_INTERVAL_NS) {
+                    lastSenderNs = nowNs
+                    lastSender = "${pkt.from?.hostAddress}:${pkt.fromPort}"
+                }
+                if (isOwnSelfTest(pkt.from, pkt.fromPort)) {
+                    selfAdded++
+                    continue
+                }
+
+                if (firstExternalNs == 0L) {
+                    firstExternalNs = nowNs
+                }
+                lastExternalPort = localPort
+                lastSenderBroadcast = broadcastOverride
+
+                extAdded++
+                val buf = pkt.data
+                val len = pkt.len
+                lastLength = len
+                lastExternalLength = len
+                if (nowNs - lastSampleNs > SAMPLE_INTERVAL_NS) {
+                    lastSampleNs = nowNs
+                    lastExternalSender = "${pkt.from?.hostAddress}:${pkt.fromPort}"
+                    lastHeadHex = hexHead(buf, len)
+                }
+
+                val isF1 = ForzaPacket.isF1Packet(buf, len)
+                if (!baseLoaded && isF1 && latest.game == GameKind.F1) {
+                    out.copyFrom(latest)
+                    baseLoaded = true
+                }
+                if (isF1) {
+                    val pktId = ForzaPacket.f1PacketId(buf, len)
+                    if (pktId in 0..15) {
+                        f1WindowCounts[pktId]++
+                        if (f1HexCaptured[pktId] < 3) {
+                            f1HexCaptured[pktId]++
+                            stintLog?.offerHexCapture(pktId, buf, len)
+                        }
+                    }
+                }
+
+                val result = ForzaPacket.parse(buf, len, out)
+                if (ForzaPacket.isUsable(result)) {
+                    anyUsable = true
+                    baseLoaded = true
+                    windowCount++
+                    acceptedCount++
+                } else {
+                    lastRejectReason = ForzaPacket.reasonText(result) + " (len $len)"
+                    rejectedCount++
+                }
             }
-            val result = ForzaPacket.parse(buf, len, out)
-            if (ForzaPacket.isUsable(result)) {
+
+            receivedCount += selfAdded + extAdded
+            externalCount += extAdded
+            if (extAdded > 0) {
+                drainedPerWake = extAdded
+                if (extAdded > maxDrain) maxDrain = extAdded
+            }
+
+            if (anyUsable) {
                 seq++
-                out.rxNs = now
+                out.rxNs = nowNs
                 out.seq = seq
-                latest = out // single volatile swap
+                latest = out
                 nextIdx = (nextIdx + 1) % BUFFER_COUNT
-                lastPacketNs = now
-                windowCount++
-                acceptedCount++
-            } else {
-                lastRejectReason = ForzaPacket.reasonText(result) + " (len $len)"
-                rejectedCount++
+                lastPacketNs = nowNs
+                if (out.netGameFlag != SessionGuard.NET_UNKNOWN) {
+                    stintHub?.gameNetFlag = out.netGameFlag
+                }
             }
-            receivedCount++
-            externalCount++
         }
+    }
+
+    internal fun setSelfPortForTest(p: Int) {
+        selfPort = p
+    }
+
+    internal fun injectBatchForTest(
+        packets: List<Pair<ByteArray, Int>>,
+        localPort: Int = port.takeIf { it > 0 } ?: 20440,
+        senderHost: String = "192.168.1.50",
+        senderPort: Int = 55000,
+        nowNs: Long = clockNs(),
+        isBroadcast: Boolean? = null
+    ) {
+        val addr = runCatching { InetAddress.getByName(senderHost) }.getOrNull()
+        val drained = packets.map { (b, l) -> DrainedPacket(b, l, addr, senderPort) }
+        processBatch(drained, localPort, nowNs, broadcastOverride = isBroadcast)
     }
 
     private fun hexHead(buf: ByteArray, len: Int): String {
@@ -389,18 +503,25 @@ class TelemetryReceiver {
 
     private inner class Worker(
         val workerPort: Int,
-        private val primary: Boolean,
-        private val owner: Worker?
+        @Volatile var primary: Boolean,
+        @Volatile var owner: Worker?
     ) : Runnable {
         @Volatile var alive = true
         @Volatile var bound = false
+        @Volatile var isWindowOwner = primary
         @Volatile var socket: DatagramSocket? = null
         @Volatile var channel: DatagramChannel? = null
         @Volatile var thread: Thread? = null
 
-        private fun running(): Boolean = alive && (owner == null || owner.alive)
+        private fun running(): Boolean {
+            val o = owner
+            return alive && (o == null || o.alive)
+        }
 
         override fun run() {
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            }
             var resolvedBoundLabel = "0.0.0.0:$workerPort"
             val sock: DatagramSocket = try {
                 val (ch, s) = openUdpSocket()
@@ -416,8 +537,6 @@ class TelemetryReceiver {
                         s.bind(InetSocketAddress(InetAddress.getByName(typedIp), workerPort))
                         resolvedBoundLabel = "$typedIp:$workerPort"
                     } catch (_: Exception) {
-                        // Typed IP is not owned by any local interface (or changed via DHCP):
-                        // fall back to 0.0.0.0 so we still receive packets.
                         s.bind(InetSocketAddress(WILDCARD_IPV4, workerPort))
                         resolvedBoundLabel = "0.0.0.0:$workerPort"
                     }
@@ -452,12 +571,35 @@ class TelemetryReceiver {
 
             val buf = ByteArray(PACKET_BUF_BYTES)
             val pkt = DatagramPacket(buf, buf.size)
+            val drainBuf = ByteArray(PACKET_BUF_BYTES)
+            val nioDrainBuf = ByteBuffer.wrap(drainBuf)
+            val batch = ArrayList<DrainedPacket>(8)
+            val ch = channel
 
             while (running()) {
                 try {
                     pkt.length = buf.size
                     sock.receive(pkt)
-                    handle(buf, pkt.length, pkt.address, pkt.port, workerPort)
+                    batch.clear()
+                    batch.add(DrainedPacket(buf.copyOf(pkt.length), pkt.length, pkt.address, pkt.port))
+
+                    if (ch != null) {
+                        try {
+                            ch.configureBlocking(false)
+                            while (batch.size < 64) {
+                                nioDrainBuf.clear()
+                                val remote = ch.receive(nioDrainBuf) as? InetSocketAddress ?: break
+                                val dLen = nioDrainBuf.position()
+                                if (dLen > 0) {
+                                    batch.add(DrainedPacket(drainBuf.copyOf(dLen), dLen, remote.address, remote.port))
+                                }
+                            }
+                        } finally {
+                            runCatching { ch.configureBlocking(true) }
+                        }
+                    }
+
+                    processBatch(batch, workerPort, clockNs())
                 } catch (e: SocketTimeoutException) {
                     // normal: lets us notice stop() and refresh packets/s while idle
                 } catch (e: IOException) {
@@ -473,7 +615,7 @@ class TelemetryReceiver {
                     }
                     break
                 }
-                if (primary) rollWindow()
+                if (isWindowOwner) rollWindow()
             }
             runCatching { sock.close() }
             runCatching { channel?.close() }

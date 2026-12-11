@@ -64,6 +64,8 @@ class StintTracker(
     private var lastFuel = 0f
     private var lastWear = 0f
     private var lastDist = 0f
+    private var lastPitStops = 0
+    private var lastTyreAgeLaps = 0
     private var lapStartFuel = 0f
     private var lapStartWear = 0f
     private var lapStartDist = 0f
@@ -102,7 +104,7 @@ class StintTracker(
     }
 
     fun reset() {
-        seen = false; lapNum = 0; lastFuel = 0f; lastWear = 0f; lastDist = 0f
+        seen = false; lapNum = 0; lastFuel = 0f; lastWear = 0f; lastDist = 0f; lastPitStops = 0; lastTyreAgeLaps = 0
         lapStartFuel = 0f; lapStartWear = 0f; lapStartDist = 0f; fuelLapClean = false; tireLapClean = false
         knownLapLen = 0f; fuelBurn = 0f; validFuelLaps = 0
         wear0 = 0f; tireLaps = 0
@@ -118,7 +120,7 @@ class StintTracker(
     fun update(t: ForzaTelemetry) {
         // Follow the game that is actually sending; switching games starts a new stint.
         if (t.game != profile.kind && t.game != 0) setProfile(profileResolver(t.game))
-        if (t.raceOn == 0 || (!profile.fuelSupported && !profile.tireSupported)) {
+        if (t.raceOn == 0 || profile.kind == 0) {
             liveActive = false
             return
         }
@@ -133,7 +135,7 @@ class StintTracker(
             val sawStart = t.curLapS in 0f..START_OF_LAP_S
             fuelLapClean = sawStart; tireLapClean = sawStart
             wear0 = wear; tireLaps = 0
-            lastFuel = fuel; lastWear = wear; lastDist = dist
+            lastFuel = fuel; lastWear = wear; lastDist = dist; lastPitStops = t.pitStops; lastTyreAgeLaps = t.tyreAgeLaps
         }
 
         // Session restart / new race: the lap counter went backwards or the odometer reset.
@@ -148,16 +150,28 @@ class StintTracker(
             val sawStart = t.curLapS in 0f..START_OF_LAP_S
             fuelLapClean = sawStart; tireLapClean = sawStart
             wear0 = wear; tireLaps = 0
-            lastFuel = fuel; lastWear = wear; lastDist = dist
+            lastFuel = fuel; lastWear = wear; lastDist = dist; lastPitStops = t.pitStops; lastTyreAgeLaps = t.tyreAgeLaps
         }
 
         // Pit events inside a lap spoil that lap for the rate that was affected.
-        if (profile.fuelSupported && fuel - lastFuel > REFUEL_JUMP) {
+        val hasLivePitSignals = profile.hasPitSignals &&
+            (t.f1SessionUid != 0L || t.pitStatus != 0 || t.pitStops != 0 || t.tyreAgeLaps != 0)
+        val refueled = if (hasLivePitSignals) {
+            profile.fuelSupported && fuel - lastFuel > REFUEL_JUMP && t.pitStatus != 0
+        } else {
+            profile.fuelSupported && fuel - lastFuel > REFUEL_JUMP
+        }
+        if (refueled) {
             fuelLapClean = false
             lapStartFuel = fuel
             listener?.onEvent("refuel detected fuel_pct=${fuel * 100f} lap=${t.lapNumber - profile.lapCounterBase + 1}")
         }
-        if (profile.tireSupported && lastWear - wear > NEW_TIRE_DROP) {
+        val newTires = if (hasLivePitSignals) {
+            profile.tireSupported && (t.pitStops > lastPitStops || (lastTyreAgeLaps > 0 && t.tyreAgeLaps == 0))
+        } else {
+            profile.tireSupported && lastWear - wear > NEW_TIRE_DROP
+        }
+        if (newTires) {
             // Fresh tires: a new tire baseline starts here.
             tireLapClean = false
             wear0 = wear
@@ -165,6 +179,8 @@ class StintTracker(
             tireLaps = 0
             listener?.onEvent("new tires detected wear_pct=${wear * 100f} lap=${t.lapNumber - profile.lapCounterBase + 1}")
         }
+        lastPitStops = t.pitStops
+        lastTyreAgeLaps = t.tyreAgeLaps
 
         if (t.lapNumber != lapNum) {
             finishLap(fuel, wear, dist, t.lastLapS)

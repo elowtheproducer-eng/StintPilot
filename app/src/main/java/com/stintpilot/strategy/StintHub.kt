@@ -30,6 +30,11 @@ class StintHub {
     @Volatile var liveGameRt: Float = 0f
     @Volatile var liveGameLt: Float = 0f
 
+    /** Telemetry latency / data-age status (Section 7A). */
+    @Volatile var latencyMs: Int = -1
+    @Volatile var queueGrowthMs: Int = 0
+    @Volatile var assistsPausedLate: Boolean = false
+
     private var lastPublishNs = 0L
 
     /** Input thread only. Recomputes and publishes at most 10 times a second. */

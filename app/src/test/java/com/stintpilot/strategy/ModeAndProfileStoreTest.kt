@@ -1,5 +1,6 @@
 package com.stintpilot.strategy
 
+import com.stintpilot.assist.CarCategory
 import com.stintpilot.telemetry.GameKind
 import com.stintpilot.voice.VoiceLines
 import org.junit.Assert.assertEquals
@@ -28,6 +29,10 @@ class ModeAndProfileStoreTest {
         restored.clearOverride("forza_motorsport")
         assertFalse(restored.hasOverride("forza_motorsport"))
         assertEquals(0.65f, restored.effectiveProfile(GameKind.FORZA_MOTORSPORT).tireCliffWear, 1e-5f)
+
+        store.brakeCeiling.onConfirmedLock(GameKind.F1, CarCategory.FORMULA, 50f, 0.84f)
+        val restoredWithBc = GameProfileStore().apply { loadFromJsonString(store.toJsonString()) }
+        assertEquals(0.80f, restoredWithBc.brakeCeiling.cap(GameKind.F1, CarCategory.FORMULA, 50f), 1e-4f)
     }
 
     @Test
