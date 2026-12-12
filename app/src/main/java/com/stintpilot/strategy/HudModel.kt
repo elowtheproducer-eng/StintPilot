@@ -2,7 +2,6 @@ package com.stintpilot.strategy
 
 import com.stintpilot.assist.TrimCause
 import com.stintpilot.telemetry.GameKind
-
 import java.util.Locale
 import kotlin.math.max
 
@@ -34,40 +33,43 @@ data class ModeCard(val mode: StrategyMode, val title: String, val subtitle: Str
 data class UdpSetupSummary(val line: String, val broadcastHint: String?)
 
 /**
- * Pure Kotlin view-model helpers for the Section 5/7 race HUD. No Android imports, so every threshold and every
- * string is unit tested. The thresholds here are the single source of truth: the voice callouts in
- * `StintControls` use the same constants so the screen and the voice never disagree.
+ * Pure Kotlin view-model helpers for the Section 5/7/10/11 race HUD. No Android imports.
  */
 object HudModel {
-    /** Fuel laps left at or below which the HUD goes red (same as the `fuel_low` callout). */
     const val FUEL_CRITICAL_LAPS = 2f
     const val FUEL_WATCH_LAPS = 4f
-    /** Laps to the tire cliff at or below which the HUD goes red (same as `tire_falloff_window`). */
     const val TIRE_CRITICAL_LAPS = 1f
     const val TIRE_WATCH_LAPS = 3f
 
     val modeCards: List<ModeCard> = listOf(
-        ModeCard(StrategyMode.PUSH, "PUSH", "Full pace"),
-        ModeCard(StrategyMode.TIRE_SAVE, "TIRE SAVE", "Gentler brake and throttle"),
-        ModeCard(StrategyMode.FUEL_SAVE, "FUEL SAVE", "Lift and coast, soft throttle")
+        ModeCard(StrategyMode.PUSH, "PUSH", "Safety trims only"),
+        ModeCard(StrategyMode.TIRE_SAVE, "TIRE SAVE", "Gentler corner exit & brake"),
+        ModeCard(StrategyMode.FUEL_SAVE, "FUEL SAVE", "Target lift & coast"),
+        ModeCard(StrategyMode.BALANCED, "BALANCED", "Tire & Fuel 1 step softer"),
+        ModeCard(StrategyMode.CRUISE, "CRUISE", "SC / VSC / in-out lap"),
+        ModeCard(StrategyMode.TARGET, "TARGET", "Auto-level inside window")
     )
 
     fun boxNow(f: StintForecast): Boolean = f.pitByLap > 0 && f.lap >= f.pitByLap
 
-    fun fuelUrgency(f: StintForecast): Urgency {
+    fun fuelUrgency(f: StintForecast, tunables: TunableSnapshot? = null): Urgency {
         if (!f.supportedFuel || f.fuelLapsLeft.isNaN()) return Urgency.NONE
+        val crit = tunables?.getFloat("hud.fuel_crit_laps", FUEL_CRITICAL_LAPS) ?: FUEL_CRITICAL_LAPS
+        val watch = tunables?.getFloat("hud.fuel_watch_laps", FUEL_WATCH_LAPS) ?: FUEL_WATCH_LAPS
         return when {
-            f.fuelLapsLeft <= FUEL_CRITICAL_LAPS -> Urgency.CRITICAL
-            f.fuelLapsLeft <= FUEL_WATCH_LAPS -> Urgency.WATCH
+            f.fuelLapsLeft <= crit -> Urgency.CRITICAL
+            f.fuelLapsLeft <= watch -> Urgency.WATCH
             else -> Urgency.OK
         }
     }
 
-    fun tireUrgency(f: StintForecast): Urgency {
+    fun tireUrgency(f: StintForecast, tunables: TunableSnapshot? = null): Urgency {
         if (!f.supportedTires || f.tireCliffLapsLeft.isNaN()) return Urgency.NONE
+        val crit = tunables?.getFloat("hud.tire_crit_laps", TIRE_CRITICAL_LAPS) ?: TIRE_CRITICAL_LAPS
+        val watch = tunables?.getFloat("hud.tire_watch_laps", TIRE_WATCH_LAPS) ?: TIRE_WATCH_LAPS
         return when {
-            f.tireCliffLapsLeft <= TIRE_CRITICAL_LAPS -> Urgency.CRITICAL
-            f.tireCliffLapsLeft <= TIRE_WATCH_LAPS -> Urgency.WATCH
+            f.tireCliffLapsLeft <= crit -> Urgency.CRITICAL
+            f.tireCliffLapsLeft <= watch -> Urgency.WATCH
             else -> Urgency.OK
         }
     }
@@ -83,28 +85,31 @@ object HudModel {
         f: StintForecast,
         latencyMs: Int = -1,
         assistsPausedLate: Boolean = false,
-        queueGrowthMs: Int = 0
+        queueGrowthMs: Int = 0,
+        tunables: TunableSnapshot? = null
     ): HudReadout {
         val hasData = f.supportedFuel || f.supportedTires
-        val fu = fuelUrgency(f)
-        val tu = tireUrgency(f)
+        val fu = fuelUrgency(f, tunables)
+        val tu = tireUrgency(f, tunables)
         val pu = pitUrgency(f)
 
+        val fuelStatusSuffix = if (f.fuelStatusText.isNotBlank()) " [${f.fuelStatusText}]" else ""
         val fuel = HudRow(
             "FUEL",
             if (f.fuelLapsLeft.isNaN()) DASH else laps(f.fuelLapsLeft),
             when {
                 !f.supportedFuel -> "not reported"
-                else -> "empty on lap ${lapNo(f.fuelOutLap)}  |  ${pct(f.fuelPct)} left  |  ${rate(f.fuelBurnPctPerLap)}"
+                else -> "empty on lap ${lapNo(f.fuelOutLap)}  |  ${pct(f.fuelPct)} left  |  ${rate(f.fuelBurnPctPerLap)}$fuelStatusSuffix"
             },
             fu
         )
+        val tireStatusSuffix = if (f.tireStatusText.isNotBlank()) " [${f.tireStatusText}]" else ""
         val tires = HudRow(
             "TIRES",
-            if (f.tireCliffLapsLeft.isNaN()) DASH else if (f.tireCliffLapsLeft <= 0f) "PAST CLIFF" else laps(f.tireCliffLapsLeft),
+            if (f.tireCliffLapsLeft.isNaN()) DASH else if (f.tireCliffLapsLeft <= 0f || f.liveCliffDetected) "PAST CLIFF" else laps(f.tireCliffLapsLeft),
             when {
                 !f.supportedTires -> "not reported"
-                else -> "cliff on lap ${lapNo(f.tireCliffLap)}  |  worst ${pct(f.tireWorstPct)} worn  |  ${rate(f.tireWearPctPerLap)}"
+                else -> "cliff on lap ${lapNo(f.tireCliffLap)}  |  worst ${pct(f.tireWorstPct)} worn  |  ${rate(f.tireWearPctPerLap)}$tireStatusSuffix"
             },
             tu
         )
@@ -131,7 +136,7 @@ object HudModel {
             !hasData -> { headline = "WAITING FOR TELEMETRY"; headlineUrgency = Urgency.NONE }
             boxNow(f) -> { headline = "BOX THIS LAP"; headlineUrgency = Urgency.CRITICAL }
             fu == Urgency.CRITICAL -> { headline = "FUEL LOW"; headlineUrgency = Urgency.CRITICAL }
-            tu == Urgency.CRITICAL -> { headline = "TIRES AT THE CLIFF"; headlineUrgency = Urgency.CRITICAL }
+            tu == Urgency.CRITICAL || f.liveCliffDetected -> { headline = "TIRES AT THE CLIFF"; headlineUrgency = Urgency.CRITICAL }
             fu == Urgency.WATCH -> { headline = "WATCH FUEL"; headlineUrgency = Urgency.WATCH }
             tu == Urgency.WATCH -> { headline = "WATCH TIRES"; headlineUrgency = Urgency.WATCH }
             pu == Urgency.WATCH -> { headline = "PIT WINDOW NEXT LAP"; headlineUrgency = Urgency.WATCH }
@@ -143,8 +148,60 @@ object HudModel {
             Limiter.TIRES -> "Limited by tires"
             Limiter.NONE -> "No limiter yet"
         }
-        return HudReadout(hasData, headline, headlineUrgency, fuel, tires, pit, limiter,
-            (f.confidence.coerceIn(0f, 1f) * 100f).toInt())
+        return HudReadout(
+            hasData, headline, headlineUrgency, fuel, tires, pit, limiter,
+            (f.confidence.coerceIn(0f, 1f) * 100f).toInt()
+        )
+    }
+
+    fun modeCardTitle(card: ModeCard, level: ModeLevel, targetFrozen: Boolean = false): String {
+        val lvl = if (level == ModeLevel.BASE) "" else " ${level.symbol}"
+        return if (card.mode == StrategyMode.TARGET) {
+            val tag = if (targetFrozen) "FROZEN" else "auto"
+            "${card.title}$lvl ($tag)"
+        } else {
+            "${card.title}$lvl"
+        }
+    }
+
+    fun contextLine(f: StintForecast): String {
+        val parts = ArrayList<String>(4)
+        if (f.trackName.isNotBlank()) parts += f.trackName
+        val srcTag = if (f.compoundFromGame) "from game" else "manual"
+        if (f.compoundName != "Unknown") parts += "${f.compoundName} ($srcTag, age ${f.tyreAgeLaps})"
+        if (f.totalLaps > 0) {
+            val pctStr = if (f.racePctComplete.isFinite()) String.format(Locale.US, " (%.0f%%)", f.racePctComplete) else ""
+            parts += "Lap ${f.lap}/${f.totalLaps}$pctStr"
+        } else if (f.lap > 0) {
+            parts += "Lap ${f.lap}"
+        }
+        if (f.weather >= 0) {
+            parts += String.format(Locale.US, "Track %d°C / Air %d°C", f.trackTempC, f.airTempC)
+        }
+        return parts.joinToString(" • ")
+    }
+
+    fun planLine(f: StintForecast): String {
+        val marginStr = if (f.fuelMarginFinishLaps.isFinite()) {
+            String.format(Locale.US, "%+.1f laps", f.fuelMarginFinishLaps)
+        } else DASH
+        val reqWearStr = if (f.requiredWearPerLapPct.isFinite()) {
+            String.format(Locale.US, "%.1f%%/lap", f.requiredWearPerLapPct)
+        } else DASH
+        val special = if (f.isSpecialLap && f.specialLapReason.isNotBlank()) " • ${f.specialLapReason}" else ""
+        return "Finish margin: $marginStr • Req wear: $reqWearStr$special"
+    }
+
+    fun autoShiftSummaryLine(hub: StintHub): String {
+        val g = if (hub.autoShiftGear > 0) "G${hub.autoShiftGear}" else "N"
+        val cross = if (hub.autoShiftCrossoverRpm > 0) "${hub.autoShiftCrossoverRpm}" else DASH
+        val off = if (hub.autoShiftOffsetRpm >= 0) "+${hub.autoShiftOffsetRpm}" else "${hub.autoShiftOffsetRpm}"
+        val susp = hub.autoShiftSuspendedReason
+        return if (susp != null) {
+            "$g • ${hub.autoShiftRpm} rpm • SUSPENDED ($susp)"
+        } else {
+            "$g • ${hub.autoShiftRpm} rpm • Cross $cross ($off) • ${hub.autoShiftAuditState} (${hub.autoShiftAuditPoolCount}/${hub.autoShiftAuditPoolTarget})"
+        }
     }
 
     fun guardBanner(verdict: SessionGuard.Verdict): GuardBanner = when (verdict) {
@@ -178,7 +235,6 @@ object HudModel {
         }
         return UdpSetupSummary(line, hint)
     }
-
 
     fun trimLine(cause: Int, value: Float, limit: Float): String {
         if (cause == TrimCause.NONE) return ""

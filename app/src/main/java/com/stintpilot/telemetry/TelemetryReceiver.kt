@@ -3,6 +3,8 @@ package com.stintpilot.telemetry
 import com.stintpilot.assist.AssistTuning
 import com.stintpilot.strategy.SessionGuard
 import com.stintpilot.strategy.StintHub
+import com.stintpilot.strategy.F1EventDecoder
+import com.stintpilot.strategy.F1GameEvent
 import com.stintpilot.strategy.StintSessionLog
 import java.io.IOException
 import java.net.DatagramPacket
@@ -51,7 +53,7 @@ class TelemetryReceiver(
         const val PROBE_SHUTDOWN_DELAY_NS = 3_000_000_000L // 3 s
         private const val HEX_BYTES = 24
         private const val F1_WANTED_PACKET_MASK =
-            (1 shl 0) or (1 shl 1) or (1 shl 2) or (1 shl 6) or (1 shl 7) or (1 shl 10) or (1 shl 13)
+            (1 shl 0) or (1 shl 1) or (1 shl 2) or (1 shl 3) or (1 shl 6) or (1 shl 7) or (1 shl 10) or (1 shl 11) or (1 shl 12) or (1 shl 13) or (1 shl 15)
         private val WILDCARD_IPV4: InetAddress = InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))
         private val IPV4_REGEX = Regex("""\d{1,3}(\.\d{1,3}){3}""")
 
@@ -121,6 +123,7 @@ class TelemetryReceiver(
 
     @Volatile var stintHub: StintHub? = null
     @Volatile var stintLog: StintSessionLog? = null
+    @Volatile var onF1Event: ((F1GameEvent) -> Unit)? = null
 
     @Volatile private var selfPort: Int = 0
     private var worker: Worker? = null
@@ -435,10 +438,18 @@ class TelemetryReceiver(
                     f1HexCaptured[pktId]++
                     stintLog?.offerHexCapture(pktId, buf, len)
                 }
+                stintLog?.offerRawPacket(pktId, buf, len)
+                if (pktId == 3) {
+                    F1EventDecoder.decode(buf, len)?.let { ev ->
+                        onF1Event?.invoke(ev)
+                    }
+                }
                 if ((F1_WANTED_PACKET_MASK and (1 shl pktId)) == 0) {
                     return
                 }
             }
+        } else {
+            stintLog?.offerRawPacket(-1, buf, len)
         }
 
         val result = ForzaPacket.parse(buf, len, batchOut)

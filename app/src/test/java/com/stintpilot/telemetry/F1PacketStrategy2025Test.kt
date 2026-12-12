@@ -97,6 +97,9 @@ class F1PacketStrategy2025Test {
         wRR: Float = 12f,
         wFL: Float = 15f,
         wFR: Float = 18f,
+        wingFL: Int = 0,
+        wingFR: Int = 0,
+        rearWing: Int = 0,
         length: Int = 1041
     ): ByteArray {
         val b = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN)
@@ -107,6 +110,11 @@ class F1PacketStrategy2025Test {
             b.putFloat(base + 4, wRR)
             b.putFloat(base + 8, wFL)
             b.putFloat(base + 12, wFR)
+        }
+        if (base + 31 <= length) {
+            b.put(base + 28, wingFL.toByte())
+            b.put(base + 29, wingFR.toByte())
+            b.put(base + 30, rearWing.toByte())
         }
         return b.array()
     }
@@ -136,7 +144,7 @@ class F1PacketStrategy2025Test {
             val t = ForzaTelemetry()
             val lapPkt = f1LapData(playerIdx = idx, lap = 3, pos = 7, distM = 8400f, curLapS = 41.2f, lastLapS = 88.4f, pitStatus = 1, pitStops = 2, lapInvalid = 1)
             val statusPkt = f1CarStatus(playerIdx = idx, fuelInTank = 30f, fuelCapacity = 100f, fuelLapsLeft = 8.5f, compound = 18, tyreAge = 6)
-            val dmgPkt = f1CarDamage(playerIdx = idx, wRL = 12f, wRR = 14f, wFL = 22f, wFR = 24f)
+            val dmgPkt = f1CarDamage(playerIdx = idx, wRL = 12f, wRR = 14f, wFL = 22f, wFR = 24f, wingFL = 15, wingFR = 7, rearWing = 19)
 
             assertEquals(ForzaPacket.OK, ForzaPacket.parse(lapPkt, lapPkt.size, t))
             assertEquals(ForzaPacket.OK, ForzaPacket.parse(statusPkt, statusPkt.size, t))
@@ -154,6 +162,9 @@ class F1PacketStrategy2025Test {
             assertEquals(6, t.tyreAgeLaps)
             assertEquals(12f, t.wearRL, 1e-4f)
             assertEquals(24f, t.wearFR, 1e-4f)
+            assertEquals(15, t.wingDamageFLPct)
+            assertEquals(7, t.wingDamageFRPct)
+            assertEquals(19, t.rearWingDamagePct)
         }
     }
 

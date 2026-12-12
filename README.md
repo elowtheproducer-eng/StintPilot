@@ -43,3 +43,10 @@ what changed versus the original request: **docs/DESIGN_NOTES.md**.
 ## Game setup (Forza)
 Settings > HUD and Gameplay > Data Out **On**, IP = the phone's Wi-Fi IP, port = the app's port (default 20440,
 never 5200 to 5300). Details in `docs/legacy-driftmode/UDP_FIX_NOTES.md`.
+
+- **Section 10 (Tunables, Strategy Engine v2, Fuel-Target Lift, Logging v4, Full-Screen Settings, Backup v2 & Batch Analysis):**
+  - Full F1 25 packet decoding (`ForzaPacket`, `F1Reference`), fuel-corrected tyre cliff & race plan (`TyreAndPlanModel`), `RaceCheckpoint` resume, and 6 strategy modes (`Push`, `Tire Save`, `Fuel Save`, `Balanced`, `Cruise`, `Target`) with `−/+` intensity levels (`ModeLevel`).
+  - Zero-alloc braking-map `FuelSaveController`, load/temp/steer-aware `PedalEngine` exit shaping & brake-release smoothing, and `ModeMultiplierLearner` sliding windows (`Float.NaN` when unmeasured).
+  - `TunablesRegistry` + `tuning.json` codec + full-screen landscape `SettingsScreen` + HUD Quick-Tune Favourites drawer + `MarkerStore` & `TestAndReviewDialog` + `ProfileBackup` v2 + `StorageManagerPanel` + `log_version=4` compressed multi-part logs + `tools/analyze_batch.py`.
+- **Section 11 (Upshift-Only Auto-Shifter, Forza Clutch Macro & Self-Audit):**
+  - `ShiftLearner` (per-car gear ratios & power crossover RPM) + `AutoShifter` (upshift-only gates, manual press always wins, 5-phase Forza Manual-with-Clutch macro + `ClutchTimelineWidget`, 11G Self-Audit, and `BindTable` + `ControlsScreen` Learn/Test/Forza-defaults).

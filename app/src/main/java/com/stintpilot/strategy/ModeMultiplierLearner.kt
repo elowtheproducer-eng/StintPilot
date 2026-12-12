@@ -1,128 +1,199 @@
 package com.stintpilot.strategy
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Learns per-game fuel burn and tire wear multipliers for each [StrategyMode] relative to [StrategyMode.PUSH]
- * from clean completed laps (Section 4).
+ * Learns per-game fuel burn and tire wear multipliers for each ([StrategyMode], [ModeLevel])
+ * relative to [StrategyMode.PUSH] (base) from clean completed laps (Sections 4, 10D.0, 10E).
+ *
+ * Rules (10E, 10D.0):
+ * - Skips lap 1, partial laps, laps with fuelClean=false / tireClean=false, special laps (SC/VSC/red),
+ *   and laps excluded by driver/auto markers.
+ * - Requires at least [minPushSamples] (default 2) clean Push laps before learning any multiplier.
+ * - Never returns unmeasured default multipliers: unmeasured mode/level returns Float.NaN.
+ * - Never extrapolates beyond measured levels.
+ * - Uses a sliding window of [windowSize] clean laps per (gameId, mode, level).
  *
  * Pure Kotlin, no Android imports, JSON-serializable.
  */
-class ModeMultiplierLearner {
+class ModeMultiplierLearner(
+    @Volatile var minPushSamples: Int = DEFAULT_MIN_PUSH_SAMPLES,
+    @Volatile var minModeSamples: Int = DEFAULT_MIN_MODE_SAMPLES,
+    @Volatile var windowSize: Int = DEFAULT_WINDOW_LAPS
+) {
     companion object {
-        const val MIN_PUSH_SAMPLES = 1
-        const val MIN_MODE_SAMPLES = 2
-        private const val PUSH_EWMA = 0.35f
-        private const val MODE_EWMA = 0.30f
-        private const val MIN_MULT = 0.55f
-        private const val MAX_MULT = 1.15f
+        const val DEFAULT_MIN_PUSH_SAMPLES = 2
+        const val DEFAULT_MIN_MODE_SAMPLES = 2
+        const val DEFAULT_WINDOW_LAPS = 8
+        private const val MIN_MULT = 0.40f
+        private const val MAX_MULT = 1.25f
+    }
+
+    data class WindowSeries(
+        val samples: ArrayList<Float> = ArrayList()
+    ) {
+        fun add(v: Float, maxLen: Int) {
+            samples.add(v)
+            val cap = maxLen.coerceIn(2, 50)
+            while (samples.size > cap) {
+                samples.removeAt(0)
+            }
+        }
+
+        fun mean(): Float {
+            if (samples.isEmpty()) return Float.NaN
+            var sum = 0f
+            for (i in 0 until samples.size) sum += samples[i]
+            return sum / samples.size
+        }
+
+        val count: Int get() = samples.size
     }
 
     data class GameStats(
-        var pushFuelBurnEwma: Float = 0f,
-        var pushFuelSamples: Int = 0,
-        var pushTireWearEwma: Float = 0f,
-        var pushTireSamples: Int = 0,
-        val fuelMults: MutableMap<StrategyMode, Float> = HashMap(),
-        val fuelSamples: MutableMap<StrategyMode, Int> = HashMap(),
-        val wearMults: MutableMap<StrategyMode, Float> = HashMap(),
-        val wearSamples: MutableMap<StrategyMode, Int> = HashMap()
+        val pushFuelWindow: WindowSeries = WindowSeries(),
+        val pushTireWindow: WindowSeries = WindowSeries(),
+        val fuelMultWindows: MutableMap<String, WindowSeries> = HashMap(),
+        val wearMultWindows: MutableMap<String, WindowSeries> = HashMap()
     )
 
     private val byGame = HashMap<String, GameStats>()
 
     private fun stats(gameId: String): GameStats = byGame.getOrPut(gameId) { GameStats() }
 
+    private fun levelKey(mode: StrategyMode, level: ModeLevel): String = "${mode.name}:${level.name}"
+
     /**
-     * Records a completed lap for [gameId] driven in [mode].
+     * Records a completed lap for [gameId] driven in [mode] at [level].
      * Returns true if any baseline or learned multiplier was updated.
      */
-    fun recordLap(gameId: String, mode: StrategyMode, summary: LapSummary): Boolean {
-        if (!summary.counted) return false
+    fun recordLap(
+        gameId: String,
+        mode: StrategyMode,
+        summary: LapSummary,
+        level: ModeLevel = ModeLevel.BASE
+    ): Boolean {
+        // 10E: skip lap 1, partial laps, special laps, and marker-excluded laps.
+        if (summary.lap <= 1 || !summary.counted || summary.specialLap || summary.markerExcluded) {
+            return false
+        }
         val st = stats(gameId)
+        val win = windowSize.coerceIn(2, 50)
         var changed = false
 
+        val validFuel = summary.fuelClean && summary.fuelUsedPct > 0.05f && summary.fuelUsedPct < 50f
+        val validTire = summary.tireClean && summary.wearDeltaPct > 0.05f && summary.wearDeltaPct < 50f
+
         if (mode == StrategyMode.PUSH) {
-            if (summary.fuelClean && summary.fuelUsedPct > 0.05f && summary.fuelUsedPct < 50f) {
-                st.pushFuelBurnEwma = if (st.pushFuelSamples == 0) summary.fuelUsedPct
-                else st.pushFuelBurnEwma + PUSH_EWMA * (summary.fuelUsedPct - st.pushFuelBurnEwma)
-                st.pushFuelSamples++
+            if (validFuel) {
+                st.pushFuelWindow.add(summary.fuelUsedPct, win)
                 changed = true
             }
-            if (summary.tireClean && summary.wearDeltaPct > 0.05f && summary.wearDeltaPct < 50f) {
-                st.pushTireWearEwma = if (st.pushTireSamples == 0) summary.wearDeltaPct
-                else st.pushTireWearEwma + PUSH_EWMA * (summary.wearDeltaPct - st.pushTireWearEwma)
-                st.pushTireSamples++
+            if (validTire) {
+                st.pushTireWindow.add(summary.wearDeltaPct, win)
                 changed = true
             }
-        } else {
-            if (summary.fuelClean && summary.fuelUsedPct > 0.05f && summary.fuelUsedPct < 50f &&
-                st.pushFuelSamples >= MIN_PUSH_SAMPLES && st.pushFuelBurnEwma > 0.05f
-            ) {
-                val obs = (summary.fuelUsedPct / st.pushFuelBurnEwma).coerceIn(MIN_MULT, MAX_MULT)
-                val prev = st.fuelMults[mode] ?: mode.fuelBurnMult
-                st.fuelMults[mode] = prev + MODE_EWMA * (obs - prev)
-                st.fuelSamples[mode] = (st.fuelSamples[mode] ?: 0) + 1
+            return changed
+        }
+
+        val key = levelKey(mode, level)
+        val reqPush = minPushSamples.coerceAtLeast(1)
+
+        if (validFuel && st.pushFuelWindow.count >= reqPush) {
+            val pushMean = st.pushFuelWindow.mean()
+            if (pushMean.isFinite() && pushMean > 0.05f) {
+                val obs = (summary.fuelUsedPct / pushMean).coerceIn(MIN_MULT, MAX_MULT)
+                st.fuelMultWindows.getOrPut(key) { WindowSeries() }.add(obs, win)
                 changed = true
             }
-            if (summary.tireClean && summary.wearDeltaPct > 0.05f && summary.wearDeltaPct < 50f &&
-                st.pushTireSamples >= MIN_PUSH_SAMPLES && st.pushTireWearEwma > 0.05f
-            ) {
-                val obs = (summary.wearDeltaPct / st.pushTireWearEwma).coerceIn(MIN_MULT, MAX_MULT)
-                val prev = st.wearMults[mode] ?: mode.tireWearMult
-                st.wearMults[mode] = prev + MODE_EWMA * (obs - prev)
-                st.wearSamples[mode] = (st.wearSamples[mode] ?: 0) + 1
+        }
+        if (validTire && st.pushTireWindow.count >= reqPush) {
+            val pushMean = st.pushTireWindow.mean()
+            if (pushMean.isFinite() && pushMean > 0.05f) {
+                val obs = (summary.wearDeltaPct / pushMean).coerceIn(MIN_MULT, MAX_MULT)
+                st.wearMultWindows.getOrPut(key) { WindowSeries() }.add(obs, win)
                 changed = true
             }
         }
         return changed
     }
 
-    fun fuelMult(gameId: String, mode: StrategyMode): Float {
-        if (mode == StrategyMode.PUSH) return StrategyMode.PUSH.fuelBurnMult
-        val st = byGame[gameId] ?: return mode.fuelBurnMult
-        return if ((st.fuelSamples[mode] ?: 0) >= MIN_MODE_SAMPLES) {
-            st.fuelMults[mode] ?: mode.fuelBurnMult
-        } else mode.fuelBurnMult
+    /**
+     * Returns the measured fuel burn multiplier relative to Push, or [Float.NaN] if unmeasured.
+     * Push always returns 1.0f.
+     */
+    fun fuelMultOrNaN(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Float {
+        if (mode == StrategyMode.PUSH) return 1.0f
+        val st = byGame[gameId] ?: return Float.NaN
+        val w = st.fuelMultWindows[levelKey(mode, level)] ?: return Float.NaN
+        return if (w.count >= minModeSamples.coerceAtLeast(1)) w.mean() else Float.NaN
     }
 
-    fun wearMult(gameId: String, mode: StrategyMode): Float {
-        if (mode == StrategyMode.PUSH) return StrategyMode.PUSH.tireWearMult
-        val st = byGame[gameId] ?: return mode.tireWearMult
-        return if ((st.wearSamples[mode] ?: 0) >= MIN_MODE_SAMPLES) {
-            st.wearMults[mode] ?: mode.tireWearMult
-        } else mode.tireWearMult
+    /**
+     * Returns the measured tire wear multiplier relative to Push, or [Float.NaN] if unmeasured.
+     * Push always returns 1.0f.
+     */
+    fun wearMultOrNaN(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Float {
+        if (mode == StrategyMode.PUSH) return 1.0f
+        val st = byGame[gameId] ?: return Float.NaN
+        val w = st.wearMultWindows[levelKey(mode, level)] ?: return Float.NaN
+        return if (w.count >= minModeSamples.coerceAtLeast(1)) w.mean() else Float.NaN
     }
 
-    fun fuelSampleCount(gameId: String, mode: StrategyMode): Int {
+    /** Convenience for prediction math when a fallback of 1.0f is required if unmeasured. */
+    fun fuelMult(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Float {
+        val v = fuelMultOrNaN(gameId, mode, level)
+        return if (v.isFinite()) v else 1.0f
+    }
+
+    /** Convenience for prediction math when a fallback of 1.0f is required if unmeasured. */
+    fun wearMult(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Float {
+        val v = wearMultOrNaN(gameId, mode, level)
+        return if (v.isFinite()) v else 1.0f
+    }
+
+    fun isFuelMeasured(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Boolean =
+        mode == StrategyMode.PUSH || fuelMultOrNaN(gameId, mode, level).isFinite()
+
+    fun isWearMeasured(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Boolean =
+        mode == StrategyMode.PUSH || wearMultOrNaN(gameId, mode, level).isFinite()
+
+    fun fuelSampleCount(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Int {
         val st = byGame[gameId] ?: return 0
-        return if (mode == StrategyMode.PUSH) st.pushFuelSamples else (st.fuelSamples[mode] ?: 0)
+        return if (mode == StrategyMode.PUSH) st.pushFuelWindow.count
+        else st.fuelMultWindows[levelKey(mode, level)]?.count ?: 0
     }
 
-    fun wearSampleCount(gameId: String, mode: StrategyMode): Int {
+    fun wearSampleCount(gameId: String, mode: StrategyMode, level: ModeLevel = ModeLevel.BASE): Int {
         val st = byGame[gameId] ?: return 0
-        return if (mode == StrategyMode.PUSH) st.pushTireSamples else (st.wearSamples[mode] ?: 0)
+        return if (mode == StrategyMode.PUSH) st.pushTireWindow.count
+        else st.wearMultWindows[levelKey(mode, level)]?.count ?: 0
     }
+
+    fun pushFuelBaselinePct(gameId: String): Float = byGame[gameId]?.pushFuelWindow?.mean() ?: Float.NaN
+    fun pushTireBaselinePct(gameId: String): Float = byGame[gameId]?.pushTireWindow?.mean() ?: Float.NaN
 
     fun clearGame(gameId: String) {
         byGame.remove(gameId)
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
+        put("version", 2)
         for ((gameId, st) in byGame) {
             put(gameId, JSONObject().apply {
-                put("pushFuelBurnEwma", st.pushFuelBurnEwma.toDouble())
-                put("pushFuelSamples", st.pushFuelSamples)
-                put("pushTireWearEwma", st.pushTireWearEwma.toDouble())
-                put("pushTireSamples", st.pushTireSamples)
-                val fm = JSONObject(); val fs = JSONObject()
-                for ((m, v) in st.fuelMults) fm.put(m.name, v.toDouble())
-                for ((m, c) in st.fuelSamples) fs.put(m.name, c)
-                put("fuelMults", fm); put("fuelSamples", fs)
-                val wm = JSONObject(); val ws = JSONObject()
-                for ((m, v) in st.wearMults) wm.put(m.name, v.toDouble())
-                for ((m, c) in st.wearSamples) ws.put(m.name, c)
-                put("wearMults", wm); put("wearSamples", ws)
+                put("pushFuelWindow", JSONArray().apply { st.pushFuelWindow.samples.forEach { put(it.toDouble()) } })
+                put("pushTireWindow", JSONArray().apply { st.pushTireWindow.samples.forEach { put(it.toDouble()) } })
+                val fm = JSONObject()
+                for ((k, w) in st.fuelMultWindows) {
+                    fm.put(k, JSONArray().apply { w.samples.forEach { put(it.toDouble()) } })
+                }
+                put("fuelMultWindows", fm)
+                val wm = JSONObject()
+                for ((k, w) in st.wearMultWindows) {
+                    wm.put(k, JSONArray().apply { w.samples.forEach { put(it.toDouble()) } })
+                }
+                put("wearMultWindows", wm)
             })
         }
     }
@@ -132,37 +203,62 @@ class ModeMultiplierLearner {
         val keys = root.keys()
         while (keys.hasNext()) {
             val gameId = keys.next()
+            if (gameId == "version") continue
             val g = root.optJSONObject(gameId) ?: continue
-            val st = GameStats(
-                pushFuelBurnEwma = g.optDouble("pushFuelBurnEwma", 0.0).toFloat().let { if (it.isFinite()) it else 0f },
-                pushFuelSamples = g.optInt("pushFuelSamples", 0).coerceAtLeast(0),
-                pushTireWearEwma = g.optDouble("pushTireWearEwma", 0.0).toFloat().let { if (it.isFinite()) it else 0f },
-                pushTireSamples = g.optInt("pushTireSamples", 0).coerceAtLeast(0)
-            )
-            g.optJSONObject("fuelMults")?.let { fm ->
-                for (m in StrategyMode.values()) {
-                    if (fm.has(m.name)) {
-                        val v = fm.optDouble(m.name, m.fuelBurnMult.toDouble()).toFloat()
-                        if (v.isFinite()) st.fuelMults[m] = v.coerceIn(MIN_MULT, MAX_MULT)
+            val st = if (mergeOnly) stats(gameId) else GameStats()
+            g.optJSONArray("pushFuelWindow")?.let { arr ->
+                st.pushFuelWindow.samples.clear()
+                for (i in 0 until arr.length()) {
+                    val v = arr.optDouble(i, Double.NaN).toFloat()
+                    if (v.isFinite() && v > 0f) st.pushFuelWindow.add(v, windowSize)
+                }
+            }
+            g.optJSONArray("pushTireWindow")?.let { arr ->
+                st.pushTireWindow.samples.clear()
+                for (i in 0 until arr.length()) {
+                    val v = arr.optDouble(i, Double.NaN).toFloat()
+                    if (v.isFinite() && v > 0f) st.pushTireWindow.add(v, windowSize)
+                }
+            }
+            g.optJSONObject("fuelMultWindows")?.let { fm ->
+                val fk = fm.keys()
+                while (fk.hasNext()) {
+                    val k = fk.next()
+                    val arr = fm.optJSONArray(k) ?: continue
+                    val w = WindowSeries()
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optDouble(i, Double.NaN).toFloat()
+                        if (v.isFinite()) w.add(v.coerceIn(MIN_MULT, MAX_MULT), windowSize)
                     }
+                    if (w.count > 0) st.fuelMultWindows[k] = w
                 }
             }
-            g.optJSONObject("fuelSamples")?.let { fs ->
-                for (m in StrategyMode.values()) {
-                    if (fs.has(m.name)) st.fuelSamples[m] = fs.optInt(m.name, 0).coerceAtLeast(0)
-                }
-            }
-            g.optJSONObject("wearMults")?.let { wm ->
-                for (m in StrategyMode.values()) {
-                    if (wm.has(m.name)) {
-                        val v = wm.optDouble(m.name, m.tireWearMult.toDouble()).toFloat()
-                        if (v.isFinite()) st.wearMults[m] = v.coerceIn(MIN_MULT, MAX_MULT)
+            g.optJSONObject("wearMultWindows")?.let { wm ->
+                val wk = wm.keys()
+                while (wk.hasNext()) {
+                    val k = wk.next()
+                    val arr = wm.optJSONArray(k) ?: continue
+                    val w = WindowSeries()
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optDouble(i, Double.NaN).toFloat()
+                        if (v.isFinite()) w.add(v.coerceIn(MIN_MULT, MAX_MULT), windowSize)
                     }
+                    if (w.count > 0) st.wearMultWindows[k] = w
                 }
             }
-            g.optJSONObject("wearSamples")?.let { ws ->
-                for (m in StrategyMode.values()) {
-                    if (ws.has(m.name)) st.wearSamples[m] = ws.optInt(m.name, 0).coerceAtLeast(0)
+            // Legacy v1 compatibility (no unmeasured defaults fabricated; only restore if samples >= 2)
+            if (st.pushFuelWindow.count == 0 && g.has("pushFuelBurnEwma")) {
+                val ewma = g.optDouble("pushFuelBurnEwma", 0.0).toFloat()
+                val cnt = g.optInt("pushFuelSamples", 0).coerceAtMost(windowSize)
+                if (ewma.isFinite() && ewma > 0.05f && cnt > 0) {
+                    repeat(cnt) { st.pushFuelWindow.add(ewma, windowSize) }
+                }
+            }
+            if (st.pushTireWindow.count == 0 && g.has("pushTireWearEwma")) {
+                val ewma = g.optDouble("pushTireWearEwma", 0.0).toFloat()
+                val cnt = g.optInt("pushTireSamples", 0).coerceAtMost(windowSize)
+                if (ewma.isFinite() && ewma > 0.05f && cnt > 0) {
+                    repeat(cnt) { st.pushTireWindow.add(ewma, windowSize) }
                 }
             }
             byGame[gameId] = st

@@ -6,12 +6,14 @@ import android.view.MotionEvent
 import kotlin.math.abs
 
 /**
- * Captures physical Bluetooth/USB gamepad events and exposes the latest axes, triggers, and
- * button mask for the 125/250 Hz input loop.
+ * Captures physical Bluetooth/USB gamepad events and exposes the latest axes, triggers,
+ * button mask, and extra Android keyCode presses for the 125/250 Hz input loop & 11H Learn mode.
  */
 class PhysicalPad {
     private val buttonLock = Any()
     @Volatile var buttonMask: Int = 0
+        private set
+    @Volatile var lastExtraKeyCode: Int = 0
         private set
     @Volatile var lx: Float = 0f
         private set
@@ -31,6 +33,9 @@ class PhysicalPad {
         private set
     @Volatile var controllerName: String = "No controller"
         private set
+
+    /** Optional one-shot capture callback for 11H Controls screen Learn button. */
+    @Volatile var learnListener: ((buttonBit: Int, keyCode: Int, label: String) -> Unit)? = null
 
     fun isGamepadDevice(device: InputDevice?): Boolean {
         if (device == null) return false
@@ -60,21 +65,35 @@ class PhysicalPad {
             KeyEvent.KEYCODE_DPAD_DOWN -> GamepadButtons.BTN_DPAD_DOWN
             KeyEvent.KEYCODE_DPAD_LEFT -> GamepadButtons.BTN_DPAD_LEFT
             KeyEvent.KEYCODE_DPAD_RIGHT -> GamepadButtons.BTN_DPAD_RIGHT
-            else -> return false
+            else -> 0
         }
+
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (event.repeatCount > 0) return true
             lastEventMonoNs = System.nanoTime()
-            synchronized(buttonLock) {
-                buttonMask = buttonMask or bit
+            val listener = learnListener
+            if (listener != null) {
+                val label = if (bit != 0) XboxButtonCatalog.labelForBit(bit) else KeyEvent.keyCodeToString(event.keyCode)
+                learnListener = null
+                listener.invoke(bit, if (bit == 0) event.keyCode else 0, label)
+                return true
             }
-            return true
+            if (bit != 0) {
+                synchronized(buttonLock) { buttonMask = buttonMask or bit }
+                return true
+            } else if (event.keyCode > 0) {
+                lastExtraKeyCode = event.keyCode
+                return true
+            }
         } else if (event.action == KeyEvent.ACTION_UP) {
             lastEventMonoNs = System.nanoTime()
-            synchronized(buttonLock) {
-                buttonMask = buttonMask and bit.inv()
+            if (bit != 0) {
+                synchronized(buttonLock) { buttonMask = buttonMask and bit.inv() }
+                return true
+            } else if (lastExtraKeyCode == event.keyCode) {
+                lastExtraKeyCode = 0
+                return true
             }
-            return true
         }
         return false
     }

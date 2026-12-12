@@ -84,6 +84,18 @@ class PeerManager(
     )
     private var lastVideoBytes: Long = -1L
     private var lastVideoBytesMs: Long = 0L
+    private var remoteAudioTrack: AudioTrack? = null
+    @Volatile private var streamAudioMuted: Boolean = false
+
+    fun setStreamAudioMuted(muted: Boolean) {
+        streamAudioMuted = muted
+        val track = remoteAudioTrack ?: return
+        val effectiveMute = muted || levelController.activeLevel <= 1
+        runCatching {
+            track.setVolume(if (effectiveMute) 0.0 else 1.0)
+            track.setEnabled(!effectiveMute)
+        }
+    }
 
     val activeMediaLevel: Int
         get() = levelController.activeLevel
@@ -107,7 +119,7 @@ class PeerManager(
         }
         val egl = eglBase ?: EglBase.create().also { eglBase = it }
         val adm = AudioSetup.createAudioDeviceModule(appCtx)
-        if (useDietDecoder) {
+        if (useDietDecoder || streamAudioMuted) {
             runCatching { adm.setSpeakerMute(true) }
         }
         val decoderFactory = if (useDietDecoder) {
@@ -224,13 +236,17 @@ class PeerManager(
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                 val track = receiver?.track() ?: return
                 if (track is AudioTrack) {
-                    if (levelController.activeLevel <= 1) {
+                    remoteAudioTrack = track
+                    if (levelController.activeLevel <= 1 || streamAudioMuted) {
                         runCatching {
                             track.setVolume(0.0)
                             track.setEnabled(false)
                         }
                     } else {
-                        track.setEnabled(true)
+                        runCatching {
+                            track.setVolume(1.0)
+                            track.setEnabled(true)
+                        }
                     }
                 } else {
                     track.setEnabled(true)

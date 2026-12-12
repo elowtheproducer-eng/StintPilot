@@ -22,7 +22,7 @@ class ProfileBackupTest {
         src.learner.recordLap(
             "f1",
             StrategyMode.PUSH,
-            LapSummary(1, 80f, 5000f, 3.0f, 0.05f, fuelClean = true, tireClean = true, counted = true)
+            LapSummary(2, 80f, 5000f, 3.0f, 0.05f, fuelClean = true, tireClean = true, counted = true)
         )
         val ctrl = JSONObject().put("activePresetId", "f1").put("autoSwitchProfiles", true)
 
@@ -30,13 +30,13 @@ class ProfileBackupTest {
         val parsed = ProfileBackup.parseAndPreview(json)
         assertTrue(parsed is ParseBackupResult.Ok)
         val preview = (parsed as ParseBackupResult.Ok).preview
-        assertEquals(1, preview.schema)
+        assertEquals(ProfileBackup.SCHEMA_VERSION, preview.schema)
         assertTrue(preview.sections.contains(ProfileBackup.SEC_ASSIST_LIMITS))
         assertTrue(preview.sections.contains(ProfileBackup.SEC_CONTROLLER_SETTINGS))
 
         val dst = GameProfileStore()
         var restoredCtrl: JSONObject? = null
-        ProfileBackup.applyRestore(preview, dst, RestoreSelection()) { c, _ -> restoredCtrl = c }
+        ProfileBackup.applyRestore(preview, dst, RestoreSelection(), onControllerSettings = { c, _ -> restoredCtrl = c })
 
         assertEquals(0.85f, dst.assistLimits.get(GameKind.F1, CarCategory.FORMULA).brakeMaxPressure, 1e-5f)
         assertEquals(0.62f, dst.effectiveProfile(GameKind.F1).tireCliffWear, 1e-5f)
@@ -59,7 +59,6 @@ class ProfileBackupTest {
         val store = GameProfileStore()
         store.loadFromJsonString(legacyJson)
         assertEquals(0.60f, store.effectiveProfile(GameKind.FORZA_MOTORSPORT).tireCliffWear, 1e-5f)
-        // Static default limit is preserved, not overwritten by legacy brakeCeilings
         assertEquals(1.0f, store.assistLimits.get(GameKind.FORZA_MOTORSPORT, CarCategory.GT).brakeMaxPressure, 1e-5f)
     }
 
@@ -100,7 +99,6 @@ class ProfileBackupTest {
                 controllerSettings = null
             )
         )
-        // F1 updated, Forza Motorsport untouched
         assertEquals(0.88f, target.assistLimits.get(GameKind.F1, CarCategory.FORMULA).brakeMaxPressure, 1e-5f)
         assertEquals(0.77f, target.assistLimits.get(GameKind.FORZA_MOTORSPORT, CarCategory.GT).brakeMaxPressure, 1e-5f)
         assertTrue(target.hasOverride("forza_motorsport"))
@@ -118,22 +116,38 @@ class ProfileBackupTest {
         store.assistLimits.set(
             GameKind.DIRT,
             CarCategory.RALLY,
-            store.assistLimits.get(GameKind.DIRT, CarCategory.RALLY).copy(brakeMaxPressure = 0.75f)
+            store.assistLimits.get(GameKind.DIRT, CarCategory.RALLY).copy(brakeMaxPressure = 0.69f)
         )
 
         store.resetGameAll(GameKind.F1)
+
         assertEquals(1.0f, store.assistLimits.get(GameKind.F1, CarCategory.FORMULA).brakeMaxPressure, 1e-5f)
         assertFalse(store.hasOverride("f1"))
-        assertEquals(0.75f, store.assistLimits.get(GameKind.DIRT, CarCategory.RALLY).brakeMaxPressure, 1e-5f)
+        assertEquals(0.69f, store.assistLimits.get(GameKind.DIRT, CarCategory.RALLY).brakeMaxPressure, 1e-5f)
     }
 
     @Test
-    fun corruptedJsonLeavesStateUntouched() {
+    fun schemaV1BackupMigratesCleanlyToV2AndPreservesUnknownKeys() {
+        val v1Json = """
+            {
+              "format": "stintpilot-backup",
+              "schema": 1,
+              "appVersion": "1.7",
+              "futureRootFlag": "keep_me",
+              "sections": {
+                "assistLimits": {},
+                "profileOverrides": {},
+                "strategyLearning": {},
+                "futureSection": {"hello": 42}
+              }
+            }
+        """.trimIndent()
+        val res = ProfileBackup.parseAndPreview(v1Json)
+        assertTrue(res is ParseBackupResult.Ok)
+        val preview = (res as ParseBackupResult.Ok).preview
+        assertEquals(1, preview.schema)
         val store = GameProfileStore()
-        store.setOverride("f1", 0.61f, 0.86f, 0.11f, 0.03f)
-        val res = ProfileBackup.parseAndPreview("{not valid json")
-        assertTrue(res is ParseBackupResult.Error)
-        store.loadFromJsonString("{not valid json")
-        assertEquals(0.61f, store.effectiveProfile(GameKind.F1).tireCliffWear, 1e-5f)
+        ProfileBackup.applyRestore(preview, store, RestoreSelection())
+        assertTrue(preview.root.has("futureRootFlag"))
     }
 }

@@ -26,11 +26,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stintpilot.settings.DriftSettings
+import com.stintpilot.settings.ProfilePrefs
 import com.stintpilot.settings.ResolutionTier
+import com.stintpilot.strategy.StintHub
 
 data class ConsoleEntry(
     val serverId: String,
@@ -57,6 +60,8 @@ fun HomeScreen(
     onLaunchDriftStream: (ConsoleEntry) -> Unit,
     onLaunchPracticeMode: () -> Unit
 ) {
+    val context = LocalContext.current
+    remember { ProfilePrefs.init(context); true }
     var rateHz by remember { mutableStateOf(DriftSettings.inputRateHz) }
     var netTierA by remember { mutableStateOf(DriftSettings.netTierAEnabled) }
     var adpf by remember { mutableStateOf(DriftSettings.adpfEnabled) }
@@ -64,6 +69,8 @@ fun HomeScreen(
     var osHints by remember { mutableStateOf(DriftSettings.osHintsEnabled) }
     var mediaDiet by remember { mutableStateOf(DriftSettings.mediaDiet) }
     var resTier by remember { mutableStateOf(DriftSettings.resolutionTier) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    val previewHub = remember { StintHub() }
 
     Column(
         modifier = Modifier
@@ -91,12 +98,21 @@ fun HomeScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            OutlinedButton(
-                onClick = onLaunchPracticeMode,
-                enabled = !busy,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text("Practice Mode", maxLines = 1, softWrap = false)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { settingsOpen = true },
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text("Settings & Backup", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onLaunchPracticeMode,
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text("Practice Mode", maxLines = 1, softWrap = false)
+                }
             }
         }
 
@@ -332,6 +348,14 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (settingsOpen) {
+        SettingsScreen(
+            hub = previewHub,
+            physicalPad = null,
+            onDismiss = { settingsOpen = false }
+        )
     }
 }
 

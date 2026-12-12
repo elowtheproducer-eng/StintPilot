@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""StintPilot session log analyser & tuner (supports log_version=1, 2, and 3).
+"""StintPilot session log analyser & tuner (supports log_version=1, 2, 3, and 4; .csv and .csv.gz).
 
 Usage:
-    python tools/analyze_log.py stintpilot_packets_XXXX.csv [stintpilot_events_XXXX.log] [--laps START-END]
-
-Reads the always-on session logs from Downloads/StintPilot/ and prints:
-- Game identity validation (rejects mixed or unknown game logs)
-- Latency & data-age gate summary
-- 10s Link Health table (rows/s, p99 gap, clock offset growth, echo lag, data_age_ok, rewinds)
-- Session summary & event highlights
-- Per-lap table including per-trim-cause % (v3)
-- Assist ON vs OFF comparison, Strategy mode breakdown, Pedal & Slip diagnostics
-- Limit suggestions (printed only, never applied; requires >= 500 qualifying rows)
+    python tools/analyze_log.py stintpilot_packets_XXXX.csv[.gz] [stintpilot_events_XXXX.log] [--laps START-END]
+    python tools/analyze_log.py path/to/run_folder_or_export.zip [--laps START-END]
 """
 import argparse
+import glob
+import io
+import os
 import sys
+import zipfile
 import numpy as np
 import pandas as pd
 
@@ -38,6 +34,43 @@ TRIM_CAUSES = {
     8: "THR_UNDER",
     9: "LATE_DATA",
 }
+
+
+def load_run_inputs(path: str, events_arg: str = None):
+    """Loads packet DataFrame (merging multi-part CSV/CSV.GZ if given a folder or zip) and event lines."""
+    ev_lines = []
+    if os.path.isdir(path):
+        part_files = sorted(glob.glob(os.path.join(path, "stintpilot_packets_*.csv*")))
+        dfs = [pd.read_csv(p, compression="infer") for p in part_files]
+        d = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
+        ev_files = sorted(glob.glob(os.path.join(path, "stintpilot_events_*.log")))
+        for ef in ev_files:
+            ev_lines.extend(parse_events(ef))
+        return d, ev_lines
+
+    if zipfile.is_zipfile(path):
+        dfs = []
+        with zipfile.ZipFile(path, "r") as zf:
+            names = sorted(zf.namelist())
+            for name in names:
+                base = os.path.basename(name)
+                if base.startswith("stintpilot_packets_") and (base.endswith(".csv") or base.endswith(".csv.gz")):
+                    comp = "gzip" if base.endswith(".gz") else None
+                    with zf.open(name) as f:
+                        dfs.append(pd.read_csv(io.BytesIO(f.read()), compression=comp))
+                elif base.startswith("stintpilot_events_") and base.endswith(".log"):
+                    with zf.open(name) as f:
+                        for raw in io.TextIOWrapper(f, encoding="utf-8", errors="replace"):
+                            s = raw.strip()
+                            if s and not s.startswith("#"):
+                                ev_lines.append(s)
+        d = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
+        return d, ev_lines
+
+    d = pd.read_csv(path, compression="infer")
+    if events_arg:
+        ev_lines = parse_events(events_arg)
+    return d, ev_lines
 
 
 def parse_events(path: str):
@@ -115,13 +148,13 @@ def print_link_health(d: pd.DataFrame):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="StintPilot session log analyser")
-    parser.add_argument("packet_csv", help="Path to stintpilot_packets_*.csv")
+    parser = argparse.ArgumentParser(description="StintPilot session log analyser (v1-v4)")
+    parser.add_argument("packet_csv", help="Path to stintpilot_packets_*.csv[.gz], run folder, or export .zip")
     parser.add_argument("events_log", nargs="?", default=None, help="Optional path to stintpilot_events_*.log")
     parser.add_argument("--laps", default=None, help="Optional lap range START-END for limit suggestions")
     args = parser.parse_args()
 
-    d = pd.read_csv(args.packet_csv)
+    d, ev_lines = load_run_inputs(args.packet_csv, args.events_log)
     if len(d) == 0:
         print("Empty packet log.")
         return
@@ -168,17 +201,18 @@ def main():
 
     # ---- 2. Session Summary ----
     sent_pct = 100.0 * d["sent_to_xbox"].mean() if "sent_to_xbox" in d.columns else 0.0
+    run_id_str = str(d["run_id"].iloc[0]) if "run_id" in d.columns and len(d) > 0 else "-"
     print("\n== Session Summary ==")
-    print(f"  Rows: {len(d)}  Active (race_on=1): {len(active)}  Duration: {dur:.1f}s ({dur/60:.1f} min)")
+    print(f"  Run ID: {run_id_str}  Rows: {len(d)}  Active (race_on=1): {len(active)}  Duration: {dur:.1f}s ({dur/60:.1f} min)")
     print(f"  Game: {game_name} ({game_id})  Packet-sent ticks (sent_to_xbox): {sent_pct:.1f}%")
 
-    if args.events_log:
-        ev_lines = parse_events(args.events_log)
+    if ev_lines:
         print(f"\n== Events ({len(ev_lines)} lines) ==")
         interesting = (
             "lap_done", "mode=", "learned_mult", "refuel", "new tires", "log closing",
             "session_guard", "latency_state", "f1_parse_check", "trim_summary",
-            "rewind_detected", "input_health", "rx_health", "wifi_lock"
+            "rewind_detected", "input_health", "rx_health", "wifi_lock",
+            "shift_", "marker", "phone_health", "fuel_save"
         )
         for line in ev_lines:
             if any(k in line for k in interesting):
@@ -257,13 +291,19 @@ def main():
             lock = 100.0 * float(grp["is_lock"].mean())
             print(f"  Assist {label}: pkts={len(grp):6d}  thr_trim={thr_trim:5.1f}%  brk_cap={brk_cap:5.1f}%  lock={lock:5.1f}%")
 
-    # ---- 5. Mode breakdown ----
+    # ---- 5. Mode & Level Breakdown ----
     if "fc_mode" in active.columns:
         print("\n== Strategy Mode Breakdown ==")
-        counts = active["fc_mode"].value_counts()
-        for mode, cnt in counts.items():
-            pct = 100.0 * cnt / len(active)
-            print(f"  {mode:10s}: {cnt:6d} pkts ({pct:5.1f}%)")
+        if "fc_mode_level" in active.columns:
+            counts = active.groupby(["fc_mode", "fc_mode_level"]).size()
+            for (mode, lvl), cnt in counts.items():
+                pct = 100.0 * cnt / len(active)
+                print(f"  {mode:10s} ({lvl:8s}): {cnt:6d} pkts ({pct:5.1f}%)")
+        else:
+            counts = active["fc_mode"].value_counts()
+            for mode, cnt in counts.items():
+                pct = 100.0 * cnt / len(active)
+                print(f"  {mode:10s}: {cnt:6d} pkts ({pct:5.1f}%)")
 
     # ---- 6. Pedal & Slip Diagnostics ----
     print("\n== Pedal & Slip Diagnostics ==")

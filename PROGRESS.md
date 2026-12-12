@@ -133,3 +133,116 @@ Because section zips contain only new and edited files, remove these four retire
 - `app/src/main/java/com/stintpilot/assist/GripEnvelope.kt`
 - `app/src/test/java/com/stintpilot/assist/BrakeCeilingTest.kt`
 - `app/src/test/java/com/stintpilot/assist/GripEnvelopeTest.kt`
+
+### Section 10 - Tunables, F1 25 Full Packets, Fuel/Tire/Plan Strategy, Logging v4, Full-Screen Settings, Backup/Storage & Batch Analysis (completed)
+- [x] **10A F1 25 Packet Parsing & Reference Tables:** Extended `ForzaTelemetry` & `ForzaPacket` (`packetFormat == 2025` size-gated for Session 753 B, Lap Data 1285 B, Car Telemetry 1352 B, Car Status 1239 B, Car Damage 1041 B, Event 45 B `COLL` collision code); created `strategy/F1Reference.kt` (tracks, compounds, weather, flags, fuel mix, ERS deploy).
+- [x] **10B Tyre Model, Race Plan, Checkpoints & Suggestions:** Created `strategy/TyreAndPlanModel.kt` (`TyreSetModel` with compound priors, wet reset, damped calibration, fuel-corrected lap time & cliff detection; `RacePlan` & `StintPlanner`; `ModeSuggestion`; `TargetModeController` with freeze toggle and step-delay hysteresis); extended `StintForecast`, `StintTracker` (bounded 128-lap history, `finishFinalLapIfPending()`, SC/VSC/RDFL tracking, `RaceCheckpoint`), and `StintHub`.
+- [x] **10C Test Markers, Auto-Detectors & Review:** Created `strategy/MarkerStore.kt` (lookback markers `5s/10s/30s`, undo, confirm/edit/remove, auto-detectors for invalid lap / flashback / damage / F1 `COLL`, `SessionSetupCard`, randomized `ConditionSchedule`) and `ui/TestAndReviewScreens.kt`.
+- [x] **10D Modes, Fuel-Target Lift & Coast, Tire Save Shaping:** Created `assist/FuelSaveController.kt` (zero-alloc per-track braking map, speed-ranked lift zones, pace-budget allocator, defending/wet/SC/turning safety gates, manual fallback, smooth ramp); extended `PedalEngine.kt` & `DriftInputLoop.kt` (`PedalShapingCache` 6 modes, level blending, exit shaping `absSteer + rearSlip`, temp-aware scaling, entry brake-release smoothing, optional steering smoothing, Push threshold scaling, removed hardcoded 0.88 Fuel Save cap).
+- [x] **10E Mode Multiplier Learner:** Reworked `strategy/ModeMultiplierLearner.kt` (sliding window `tyres.learner_window_laps`, `minPushSamples = 2`, keyed by `(gameId, mode, level)`, skips lap 1/partial/special/marker-excluded laps, returns `Float.NaN` for unmeasured multipliers).
+- [x] **10F Logging v4 & Batch Analysis:** Upgraded `StintSessionLog.kt` (`log_version=4`, `run_id`, compressed multi-part `.csv.gz`, lazy raw/hex capture with zero 0-byte files, storage-guard shedding), `StorageHome.kt` (3-tier fallback, `runFolderCheck`, `projectedRaceBytes`, `exportRunToZip`), `tools/analyze_log.py` (v4 + `.csv.gz`), and created `tools/analyze_batch.py`.
+- [x] **10G Tunables Registry, `tuning.json`, & Full-Screen Settings:** Created `strategy/TunablesRegistry.kt` (all tunables with `DefaultSource`, `AppliesWhen`, `safeWhileDriving`, car scope, favourites max 8, undo/revert), `strategy/TuningJsonCodec.kt`, and `ui/SettingsScreen.kt` (full-screen landscape Settings with left rail, search, Changed-only, car scope, Reload JSON diff, Favourites quick-tune drawer in `RaceHud.kt`, `PhoneHealthMonitor.kt`).
+- [x] **10H Backup/Restore v2 & Storage Manager:** Upgraded `strategy/ProfileBackup.kt` (schema v2, v1->v2 migration, diff preview, Replace/Merge, unknown-key preservation), `ProfilePrefs.kt` (auto-backups with retention, `pre_restore` undo, `race_checkpoint.json`), `ui/BackupRestoreScreens.kt`, and `ui/StorageManagerScreen.kt`.
+
+### Section 11 - Upshift-Only Auto-Shifter, Forza Clutch Macro & Self-Audit (completed)
+- [x] **11A–11C Telemetry Gear Ratios, Crossover RPM & Upshift Gates:** Created `assist/ShiftLearner.kt` (per-car gear ratios, power curves per `(fuelMix, ersDeploying)`, crossover RPM, Forza auto-learned fallback RPM, running median press-to-gear delay) and `assist/AutoShifter.kt` (throttle/speed/limiter/braking-zone/lockout/downshift-hold gates; manual press always wins).
+- [x] **11D–11D.1 Forza Manual & Manual-with-Clutch Macro:** Implemented 5-phase clutch macro (`CLUTCH_LEAD`, `SHIFT_HOLD`, `WAIT_RELEASE`, `CLUTCH_RELEASE_RAMP`, `COOLDOWN`), closed-loop + timed presets, manual downshift clutch intercept, calibration, stationary/pit-lane test shift, and `ui/ClutchTimelineWidget.kt`.
+- [x] **11E–11G Mode Offsets, Shift Logging & Self-Audit:** Added Tire/Fuel Save RPM offsets, shift event logging, and `11G` Self-Audit (`shift_error = (P_after - P_before)/P_before`, pool N, dead band, bounded step/cooldown/range, oscillation damping, missed-shift suspend) wired to `StintHub` and `TestAndReviewScreens.kt`.
+- [x] **11H Controls & Input Mapping:** Created `input/BindTable.kt` (driver inputs + Xbox outputs, `applyOutputMask`, `missingForAutoShift`, `findConflicts`, `forzaDefaults`), updated `PhysicalPad.kt` (`lastExtraKeyCode`, `learnListener`), `PeerManager.kt` (`setStreamAudioMuted`), and created `ui/ControlsScreen.kt`.
+- [x] **Unit Tests & Docs:** Added `Section10StrategyTest.kt` and `Section10FuelAndSection11ShiftTest.kt`, updated `ModeAndProfileStoreTest.kt` and `ProfileBackupTest.kt`, and updated all `.md` documentation files.
+
+### Section 10 & 11 Review, Compile, UI & Test Fixes (completed)
+- [x] **Compile & API Alignment Fixes:**
+  - `telemetry/ForzaPacket.kt`: Reused existing `trackOrdinal`, `rpmMax`, `tempFL..RR`, `lapInvalid`, `gearboxDamagePct`, `engineDamagePct`, `tyreCompound` without adding duplicate fields; added `sessionTimeS` (F1 header offset 14, f32), `wingDamageFLPct`, `wingDamageFRPct`, and `rearWingDamagePct` (F1 25 Car Damage `base+28/+29/+30` u8 %), plus `clear()` and `copyFrom()` support.
+  - `assist/AutoShifter.kt`, `assist/ShiftLearner.kt`, `input/DriftInputLoop.kt`: Unified `rpm` and `maxRpm` on `Float` everywhere (zero boxing, zero heap allocation per tick).
+  - `input/BindTable.kt`: Added missing `import com.stintpilot.strategy.GameProfileStore`.
+  - `strategy/StintSessionLog.kt`: Copied mutable `csvPartFactory`, `hexOutFactory`, and `rawOutFactory` to local `val`s before null checks.
+  - `strategy/F1Reference.kt` & `strategy/MarkerStore.kt`: Added `open val sessionTimeS: Float` and `open val summary: String` to `F1GameEvent` (overridden in `Flashback` and `Collision`), used `t.lapInvalid != 0`, `effTimeS = if (t.sessionTimeS > 0f) t.sessionTimeS else t.raceTimeS`, wing+gearbox+engine damage sum, and `ConditionSchedule.entries()`.
+  - `assist/FuelSaveController.kt`, `assist/PedalEngine.kt`, `strategy/StintTracker.kt`: Updated callers to `t.trackOrdinal`, `t.tempFL..RR`, and `t.tyreCompound`.
+  - `ui/DriftActivity.kt`, `ui/RaceHud.kt`, `ui/StorageManagerScreen.kt`, `ui/TestAndReviewScreens.kt`: Fixed `RaceCheckpoint` field names (`savedAtWallMs`, `currentLap`, `trackId`, `stints`) and aligned silent tunable-key mismatches (`hud.keep_screen_on`, `log.raw_capture_policy`, `log.raw_event_window_s`, `log.full_capture_limit_min`, `autoshift.enabled`, `autoshift.rpm_offset`, `autoshift.audit_frozen`, `fuel.lift_manual_m`).
+- [x] **Restored UI Controls & Wiring:**
+  - `strategy/TunablesRegistry.kt` & `ui/SettingsScreen.kt`: Removed `"placeholder until measured"` descriptions (`tyres.f1_cliff_pct`, `tyres.f1_dead_pct`); added `safety.wheelspin_enabled`, `safety.wheelspin_slip_threshold`, and `safety.wheelspin_confirm_ms` synced to `ProfilePrefs.store.assistLimits`; restored full `DriftSettings.presets` management (switch, rename, new, copy, delete, `autoSwitchPresetByGame`, `CarCategory`), `GameProfileOverride` editor, and per-game/per-category `AssistLimitSet` editor (`Reset Limits`, `Reset Game`).
+  - `ui/BackupRestoreScreens.kt`: Restored confirmation-gated global reset buttons (`Reset Learning`, `Reset Controller`, `Reset All`).
+  - Verified wiring of `ClutchTimelineWidget` (`SettingsScreen` -> `Clutch & macro`), `ControlsScreen` Learn button (`SettingsScreen` -> `Controls`), HUD Favourites drawer (`QuickTuneDrawer` in `RaceHud`), `link.mute_stream_audio` (`SettingsScreen` -> `Link & latency` & `DriftActivity`), and Auto-shift kill switch (`AutoShiftCard` in `RaceHud`).
+- [x] **Unit Tests Rewritten & Extended:**
+  - Rewrote `Section10StrategyTest.kt` and `Section10FuelAndSection11ShiftTest.kt` against real APIs covering all Phase 10 fixtures: 120-lap synthetic race, Appendix A F1 25 packet sizes (753 B, 1239 B, 1352 B, 1285 B, 1041 B, 231 B), `tuning.json` round-trip & per-key validation, `ProfileBackup` v1->v2 migration with unknown-key preservation, `ModeMultiplierLearner`, `FuelSaveController`, `AutoShifter` + 5-phase clutch macro, `ShiftLearner`, `BindTable`, and `11G` Self-Audit.
+  - Extended `F1PacketStrategy2025Test.kt` with `wingDamageFLPct` / `wingDamageFRPct` / `rearWingDamagePct` and `sessionTimeS` assertions.
+
+## Section 10–11 Files Changed & Deviations
+
+### Deviations from Plan / Draft Notes
+1. **`ForzaTelemetry` Field Names:** Reused existing `trackOrdinal`, `rpmMax`, `tempFL..RR`, `lapInvalid`, `gearboxDamagePct`, `engineDamagePct`, and `tyreCompound` rather than adding duplicate aliases (`trackId`, `maxRpm`, `tyreSurfaceTemp*`, `currentLapInvalid`, `gearboxDamage`, `engineDamage`, `actualTyreCompound`). Added only missing fields: `sessionTimeS`, `wingDamageFLPct`, `wingDamageFRPct`, and `rearWingDamagePct`.
+2. **`Float` RPM in Auto-Shifter:** `AutoShifter` and `ShiftLearner` use primitive `Float` for `rpm` and `maxRpm` throughout instead of `Int` or boxed `Float?`.
+3. **Unmeasured Tyre Cliff/Dead Defaults:** `tyres.f1_cliff_pct` (`0.75f`) and `tyres.f1_dead_pct` (`0.85f`) use `DefaultSource.ASSUMED` with clean descriptions instead of `"placeholder until measured"` strings; `ModeMultiplierLearner` continues to return `Float.NaN` for unmeasured mode multipliers.
+4. **Canonical API Symbols in Tests:** `Section10StrategyTest.kt` and `Section10FuelAndSection11ShiftTest.kt` target the real implemented signatures (`TyreSetModel`, `TargetModeController`, `ConditionSchedule.entries()`, `StintTracker`, `F1TrackCatalog`, `TuningParseResult(validValues, rejected, unknownKeys)`, `ModeLevel.PLUS1`, `MarkerKind.AUTO_WEAR_CLIFF`, `FuelSaveController.tick`, `ShiftLearner.onTelemetrySample`, `AutoShifter.tick`).
+
+### Files Shipped in `StintPilot-section10-11-fix.zip` (53 total)
+**New files (22):**
+- `app/src/main/java/com/stintpilot/assist/AutoShifter.kt`
+- `app/src/main/java/com/stintpilot/assist/FuelSaveController.kt`
+- `app/src/main/java/com/stintpilot/assist/ShiftLearner.kt`
+- `app/src/main/java/com/stintpilot/input/BindTable.kt`
+- `app/src/main/java/com/stintpilot/strategy/F1Reference.kt`
+- `app/src/main/java/com/stintpilot/strategy/MarkerStore.kt`
+- `app/src/main/java/com/stintpilot/strategy/RaceModels.kt`
+- `app/src/main/java/com/stintpilot/strategy/TunablesRegistry.kt`
+- `app/src/main/java/com/stintpilot/strategy/TuningJsonCodec.kt`
+- `app/src/main/java/com/stintpilot/strategy/TyreAndPlanModel.kt`
+- `app/src/main/java/com/stintpilot/ui/BackupRestoreScreens.kt`
+- `app/src/main/java/com/stintpilot/ui/ClutchTimelineWidget.kt`
+- `app/src/main/java/com/stintpilot/ui/ControlsScreen.kt`
+- `app/src/main/java/com/stintpilot/ui/SettingsScreen.kt`
+- `app/src/main/java/com/stintpilot/ui/StorageManagerScreen.kt`
+- `app/src/main/java/com/stintpilot/ui/TestAndReviewScreens.kt`
+- `app/src/main/java/com/stintpilot/util/PhoneHealthMonitor.kt`
+- `app/src/main/java/com/stintpilot/util/StorageHome.kt`
+- `app/src/test/java/com/stintpilot/assist/Section10FuelAndSection11ShiftTest.kt`
+- `app/src/test/java/com/stintpilot/strategy/Section10StrategyTest.kt`
+- `docs/STINTPILOT_SECTION10_11_PLAN.md`
+- `tools/analyze_batch.py`
+
+**Modified files (31):**
+- `INSTRUCTIONS.md`
+- `PROGRESS.md`
+- `PROJECT_BRIEF.md`
+- `README.md`
+- `app/src/main/java/com/stintpilot/assist/PedalEngine.kt`
+- `app/src/main/java/com/stintpilot/input/DriftInputLoop.kt`
+- `app/src/main/java/com/stintpilot/input/PhysicalPad.kt`
+- `app/src/main/java/com/stintpilot/settings/ProfilePrefs.kt`
+- `app/src/main/java/com/stintpilot/strategy/HudModel.kt`
+- `app/src/main/java/com/stintpilot/strategy/ModeMultiplierLearner.kt`
+- `app/src/main/java/com/stintpilot/strategy/ProfileBackup.kt`
+- `app/src/main/java/com/stintpilot/strategy/StintForecast.kt`
+- `app/src/main/java/com/stintpilot/strategy/StintHub.kt`
+- `app/src/main/java/com/stintpilot/strategy/StintSessionLog.kt`
+- `app/src/main/java/com/stintpilot/strategy/StintTracker.kt`
+- `app/src/main/java/com/stintpilot/strategy/StrategyMode.kt`
+- `app/src/main/java/com/stintpilot/stream/PeerManager.kt`
+- `app/src/main/java/com/stintpilot/telemetry/ForzaPacket.kt`
+- `app/src/main/java/com/stintpilot/telemetry/TelemetryReceiver.kt`
+- `app/src/main/java/com/stintpilot/ui/DriftActivity.kt`
+- `app/src/main/java/com/stintpilot/ui/HomeScreen.kt`
+- `app/src/main/java/com/stintpilot/ui/RaceHud.kt`
+- `app/src/main/java/com/stintpilot/ui/StintControls.kt`
+- `app/src/main/java/com/stintpilot/util/StintLogSink.kt`
+- `app/src/test/java/com/stintpilot/strategy/ModeAndProfileStoreTest.kt`
+- `app/src/test/java/com/stintpilot/strategy/ProfileBackupTest.kt`
+- `app/src/test/java/com/stintpilot/telemetry/F1PacketStrategy2025Test.kt`
+- `docs/DESIGN_NOTES.md`
+- `docs/LOG_FORMAT.md`
+- `docs/STRATEGY_ENGINE.md`
+- `tools/analyze_log.py`
+
+### Section 10 & 11 Fix-2 Pass (completed)
+- [x] `strategy/F1Reference.kt`: Added `F1TrackCatalog.nameFor(trackId)` helper delegating to `defaultTracks` (used by `DriftActivity.kt` and `Section10StrategyTest.kt`).
+- [x] `app/src/test/java/com/stintpilot/strategy/Section10StrategyTest.kt`:
+  - Fixed `BackupPreview` test to read `preview.root.optJSONObject("controller")` instead of nonexistent `preview.controllerSettings`.
+  - Fixed `ModeMultiplierLearner` test to call `recordLap(gameId, mode, LapSummary(...), level)` instead of nonexistent `observeCleanLap(...)`.
+  - Fixed 120-lap synthetic race test to assert `tracker.validTireLaps <= StintTracker.MAX_LAPS` instead of nonexistent `tracker.history()`.
+- [x] `ui/SettingsScreen.kt`: Added bidirectional sync from Per-Game `AssistLimits` `Save Limits` back to `ProfilePrefs.tunables` (`safety.wheelspin_enabled`, `safety.wheelspin_slip_threshold`, `safety.wheelspin_confirm_ms`) when editing the active game.
+- [x] Verified HUD/Settings reachability: Auto-shift kill switch (`AutoShiftCard` in `RaceHud.kt`), Favourites quick-tune drawer (`QuickTuneDrawer` in `RaceHud.kt`), `link.mute_stream_audio` (`SettingsScreen.kt` -> `Link & latency` & `DriftActivity.kt`), and `ControlsScreen` Learn button (`SettingsScreen.kt` -> `Controls`).
+- [x] **Deviations:** `BackupPreview` exposes `root: JSONObject` rather than a dedicated `controllerSettings` field; `StintTracker` exposes `validTireLaps` and `MAX_LAPS` rather than a `history()` list; `ModeMultiplierLearner` uses `recordLap(..., LapSummary, ...)` instead of `observeCleanLap(...)`.
+
+### Section 10 & 11 Fix-3 Pass (completed)
+- [x] `ui/RaceHud.kt`: Updated `AutoShiftCard` (top-right, always visible while driving) with a dedicated one-tap, confirmation-free `KILL` button when auto-shift is ON that immediately sets `hub.autoShiftEnabled = false`, writes `autoshift.enabled = false` via `ProfilePrefs.tunables.setValue(...)`, requests profile reload, and always displays live gear/RPM (`HudModel.autoShiftSummaryLine(hub)`) regardless of ON/OFF state.

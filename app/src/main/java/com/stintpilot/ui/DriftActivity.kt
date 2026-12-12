@@ -15,7 +15,11 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -27,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import com.stintpilot.auth.XboxAuth
 import com.stintpilot.input.DriftInputLoop
+import com.stintpilot.input.GamepadState
 import com.stintpilot.input.InputChannel
 import com.stintpilot.input.PhysicalPad
 import com.stintpilot.input.RumbleOutput
@@ -37,12 +42,18 @@ import com.stintpilot.latency.OsHints
 import com.stintpilot.settings.DriftSettings
 import com.stintpilot.settings.ProfilePrefs
 import com.stintpilot.settings.ResolutionTier
+import com.stintpilot.strategy.ConditionSchedule
+import com.stintpilot.strategy.MarkerStore
+import com.stintpilot.strategy.RaceCheckpoint
+import com.stintpilot.strategy.RawCapturePolicy
 import com.stintpilot.stream.HomeConsoleSource
 import com.stintpilot.stream.PeerManager
 import com.stintpilot.stream.StreamSession
 import com.stintpilot.telemetry.NetInfo
 import com.stintpilot.telemetry.TelemetryReceiver
 import com.stintpilot.util.Diag
+import com.stintpilot.util.PhoneHealthMonitor
+import com.stintpilot.util.StintLogSink
 import java.util.concurrent.Executors
 
 class DriftActivity : ComponentActivity() {
@@ -60,6 +71,8 @@ class DriftActivity : ComponentActivity() {
     private lateinit var inputLoop: DriftInputLoop
     private val telemetryReceiver = TelemetryReceiver()
     private val stintHub = com.stintpilot.strategy.StintHub()
+    private val markerStore = MarkerStore()
+    private val conditionSchedule = ConditionSchedule()
     private var stintLog: com.stintpilot.strategy.StintSessionLog? = null
     private var stintLogPath by mutableStateOf("")
     private var logRecording by mutableStateOf(false)
@@ -72,18 +85,23 @@ class DriftActivity : ComponentActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var netWatchRunning = false
     private var netWatchThread: Thread? = null
+    @Volatile private var healthWatchRunning = false
+    private var healthWatchThread: Thread? = null
 
     private var lastBackMs = 0L
     private var linkStatus by mutableStateOf("Connecting...")
     private var rttMs by mutableFloatStateOf(0f)
+    private var pendingCheckpoint by mutableStateOf<RaceCheckpoint?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DriftSettings.init(this)
         ProfilePrefs.init(this)
+        ProfilePrefs.tunables.markSessionStart()
+        stintHub.restoreModeLevels(ProfilePrefs.modeLevels)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyKeepScreenOn(ProfilePrefs.tunables.snapshot.getBool("hud.keep_screen_on", true))
         val lp = window.attributes
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         window.attributes = lp
@@ -93,8 +111,30 @@ class DriftActivity : ComponentActivity() {
 
         rumble = RumbleOutput(this)
         physicalPad = PhysicalPad()
+
+        val snap = ProfilePrefs.tunables.snapshot
+        val rawPolicy = runCatching { RawCapturePolicy.valueOf(snap.getString("log.raw_capture_policy", "AUTO")) }.getOrDefault(RawCapturePolicy.AUTO)
+        val rawCapMb = snap.getInt("log.raw_cap_mb", 300)
+        val csvPartMin = snap.getInt("log.csv_part_minutes", 30)
+        val csvGzip = snap.getBool("log.csv_gzip", true)
+        val rawWindowS = snap.getInt("log.raw_event_window_s", 30)
+
+        // Check for a recent checkpoint to offer resuming
+        val loadedCp = ProfilePrefs.loadRaceCheckpoint()
+        if (loadedCp != null && System.currentTimeMillis() - loadedCp.savedAtWallMs < 6 * 3600 * 1000L) {
+            pendingCheckpoint = loadedCp
+        }
+
         // Always-on session log (Downloads/StintPilot). Opened before the loop so the first packet is captured.
-        com.stintpilot.util.StintLogSink.open(this, "single_player_guard=" + stintHub.guardText() + "\n")?.let { (log, path) ->
+        StintLogSink.open(
+            context = this,
+            headerExtra = "single_player_guard=" + stintHub.guardText() + "\n",
+            rawPolicy = rawPolicy,
+            rawCapMb = rawCapMb,
+            csvPartMinutes = csvPartMin,
+            csvGzip = csvGzip,
+            rawWindowS = rawWindowS
+        )?.let { (log, path) ->
             stintLog = log
             stintLogPath = path
             logRecording = true
@@ -102,6 +142,7 @@ class DriftActivity : ComponentActivity() {
             log.event("session start log=$path")
             log.event("wifi_lock held=$initialWifiLockHeld")
         }
+
         inputLoop = DriftInputLoop(
             physicalPad = physicalPad,
             inputChannelProvider = { inputChannel },
@@ -109,7 +150,26 @@ class DriftActivity : ComponentActivity() {
             stintHub = stintHub,
             stintLog = stintLog,
             profileStore = ProfilePrefs.store,
-            onProfileStoreUpdated = { ProfilePrefs.saveAsync() }
+            onProfileStoreUpdated = { ProfilePrefs.saveAsync() },
+            tunablesSnapshotProvider = { ProfilePrefs.tunables.snapshot },
+            bindTableProvider = { gameKind -> ProfilePrefs.binds.get(gameKind) },
+            markerStore = markerStore,
+            conditionSchedule = conditionSchedule,
+            onShortcutToggleAutoShift = {
+                val cur = ProfilePrefs.tunables.snapshot.getBool("autoshift.enabled", false)
+                ProfilePrefs.tunables.setValue("autoshift.enabled", !cur, "shortcut", System.currentTimeMillis())
+                ProfilePrefs.saveAsync(writeTuningFile = true)
+                stintHub.profileReloadRequested = true
+            },
+            onShortcutShiftNudge = { delta ->
+                val cur = ProfilePrefs.tunables.snapshot.getInt("autoshift.rpm_offset", 0)
+                ProfilePrefs.tunables.setValue("autoshift.rpm_offset", cur + delta, "shortcut", System.currentTimeMillis())
+                ProfilePrefs.saveAsync(writeTuningFile = true)
+                stintHub.profileReloadRequested = true
+            },
+            onCheckpointReady = { cp ->
+                ProfilePrefs.saveRaceCheckpointAsync(cp)
+            }
         )
 
         telemetryReceiver.stintHub = stintHub
@@ -118,6 +178,7 @@ class DriftActivity : ComponentActivity() {
         val initIp = DriftSettings.tuning.assist.telemetryBindIp
         telemetryExec.execute { telemetryReceiver.configure(initPort, initIp) }
         startNetWatch()
+        startPhoneHealthWatch()
         checkWifiInfoOnce()
 
         val practiceMode = intent.getBooleanExtra(EXTRA_PRACTICE_MODE, false)
@@ -159,10 +220,10 @@ class DriftActivity : ComponentActivity() {
                         linkStatus = linkStatus,
                         rttMs = rttMs,
                         telemetryReceiver = telemetryReceiver,
-                        logRecording = logRecording,
-                        logPath = stintLogPath,
-                        onStartLog = { startSessionLog() },
-                        onStopLog = { stopSessionLog() },
+                        physicalPad = physicalPad,
+                        markerStore = markerStore,
+                        conditionSchedule = conditionSchedule,
+                        onTestOutputPulse = { buttonBit -> sendTestOutputPulse(buttonBit) },
                         onTelemetryPortChanged = { port, ip ->
                             telemetryExec.execute { telemetryReceiver.configure(port, ip) }
                         },
@@ -171,15 +232,53 @@ class DriftActivity : ComponentActivity() {
                             Thread { telemetryReceiver.selfTest(ips) }.start()
                         },
                         onLeave = { leaveDriftMode() },
-                        rumbleOutput = rumble,
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
+
+                    pendingCheckpoint?.let { cp ->
+                        AlertDialog(
+                            onDismissRequest = { pendingCheckpoint = null },
+                            title = { Text("Resume Previous Race?") },
+                            text = {
+                                val tName = if (cp.trackId >= 0) com.stintpilot.strategy.F1TrackCatalog.nameFor(cp.trackId) else "unknown track"
+                                val cName = cp.stints.lastOrNull()?.compound?.ifBlank { "Unknown" } ?: "Unknown"
+                                Text("Found checkpoint at Lap ${cp.currentLap} ($tName, $cName). Resume stint state?")
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    inputLoop.stintTracker.restoreFromCheckpoint(cp)
+                                    pendingCheckpoint = null
+                                }) { Text("Resume") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    ProfilePrefs.clearRaceCheckpointAsync()
+                                    pendingCheckpoint = null
+                                }) { Text("Start Fresh") }
+                            }
+                        )
+                    }
                 }
             }
         }
 
         hideSystemBars()
         inputLoop.start()
+    }
+
+    private fun applyKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun sendTestOutputPulse(buttonBit: Int) {
+        val ch = inputChannel ?: return
+        Thread {
+            val s = GamepadState(buttons = buttonBit)
+            ch.send(s)
+            Thread.sleep(100L)
+            ch.send(GamepadState(buttons = 0))
+        }.start()
     }
 
     private fun startXboxWebRtcSession() {
@@ -213,6 +312,8 @@ class DriftActivity : ComponentActivity() {
             },
             onHandshakeCompleted = {
                 runOnUiThread { linkStatus = "Xbox Live" }
+                val muted = ProfilePrefs.tunables.snapshot.getBool("link.mute_stream_audio", false)
+                peerManager?.setStreamAudioMuted(muted)
             },
             onRttUpdated = { rtt ->
                 runOnUiThread { rttMs = rtt }
@@ -242,6 +343,36 @@ class DriftActivity : ComponentActivity() {
                     runOnUiThread { linkStatus = "Start failed: ${it.message}" }
                 }
         }.start()
+    }
+
+    private fun startPhoneHealthWatch() {
+        if (healthWatchRunning) return
+        healthWatchRunning = true
+        val t = Thread({
+            while (healthWatchRunning) {
+                val snap = ProfilePrefs.tunables.snapshot
+                val sample = PhoneHealthMonitor.sample(this, snap)
+                stintHub.phoneBatteryPct = sample.batteryPct
+                stintHub.phoneTempC = sample.tempC
+                stintHub.phoneHealthWarning = sample.warning
+                peerManager?.setStreamAudioMuted(snap.getBool("link.mute_stream_audio", false))
+                runOnUiThread { applyKeepScreenOn(snap.getBool("hud.keep_screen_on", true)) }
+                try {
+                    Thread.sleep(5000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "phone-health")
+        t.isDaemon = true
+        healthWatchThread = t
+        t.start()
+    }
+
+    private fun stopPhoneHealthWatch() {
+        healthWatchRunning = false
+        healthWatchThread?.interrupt()
+        healthWatchThread = null
     }
 
     override fun onResume() {
@@ -362,19 +493,6 @@ class DriftActivity : ComponentActivity() {
         multicastLock = null
     }
 
-    private fun startSessionLog() {
-        stopSessionLog()
-        com.stintpilot.util.StintLogSink.open(this, "single_player_guard=" + stintHub.guardText() + "\n")?.let { (log, path) ->
-            stintLog = log
-            stintLogPath = path
-            logRecording = true
-            log.start()
-            log.event("session start log=$path (manual)")
-            inputLoop.stintLog = log
-            telemetryReceiver.stintLog = log
-        }
-    }
-
     private fun stopSessionLog() {
         inputLoop.stintLog = null
         telemetryReceiver.stintLog = null
@@ -384,6 +502,7 @@ class DriftActivity : ComponentActivity() {
     }
 
     private fun leaveDriftMode() {
+        stopPhoneHealthWatch()
         stopNetWatch()
         inputLoop.stop()
         stopSessionLog()
@@ -398,6 +517,7 @@ class DriftActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopPhoneHealthWatch()
         stopNetWatch()
         inputLoop.stop()
         stopSessionLog()

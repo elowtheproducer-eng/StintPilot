@@ -110,3 +110,19 @@ Run `python tools/analyze_log.py stintpilot_packets_<stamp>.csv [stintpilot_even
 - **F1 proportional lock & spin catch:** `tickF1` scales brake relief (`0.25..1.0`) by `(lockWheelSpeedRatio - wheelRatio) / lockWheelSpeedRatio` (full relief below 20% wheel ratio or 2 m/s) and scales spin-catch throttle cuts (`0.25..1.0`) by `beta` excess and `betaDot`, with `8.0/s` brake release and `6.0/s` (`14.0/s` straight-line) throttle release.
 - **F1 trail-brake & understeer:** Uses F1 `slipFL..RR`, `accX`, and `steer` to emit `BRAKE_UNDERSTEER` (5%–18% bleed) and `THR_UNDERSTEER` (5%–22% lift) on front washout.
 - **Load-aware `TIRE_SAVE`:** Allows `1.00x` throttle on clean straights (`|accX| < 3.5`, `|steer| < 0.12`, no spin/understeer, rear slip `< 0.08`), keeping `0.96x` peak in corners, and blends `brakePeakMult` toward `1.00x` above `55 m/s` for `FORMULA`/`PROTOTYPE` downforce.
+
+## Section 10: Tyre & Plan Model, 6 Modes with Levels, Fuel-Target Lift & Tunables
+- **Tyre & Plan (`strategy/TyreAndPlanModel.kt`):**
+  - `TyreSetModel`: compound priors (`F1Reference`), wet compound resets to unknown, damped calibration (<3 laps), fuel-corrected lap time & live cliff detection (2 consecutive slow laps after 3+ baseline laps).
+  - `StintPlanner` & `RacePlan`: finish-line fuel margin (`fuelMarginFinishLaps`), required wear/lap, and one-tap `ModeSuggestion` on the HUD.
+  - `TargetModeController`: auto-steps `ModeLevel` (`-2..+2`) with hysteresis and driver Freeze toggle (`targetModeFrozen`).
+- **Modes & Levels (`StrategyMode` + `ModeLevel`):** 6 modes (`PUSH`, `TIRE_SAVE`, `FUEL_SAVE`, `BALANCED`, `CRUISE`, `TARGET`) with `−/+` levels (`BASE`, `PLUS_1`, `PLUS_2`, `MINUS_1`, `MINUS_2`) blended over `modes.level_blend_s`. Removed the hardcoded `0.88x` Fuel Save throttle cap.
+- **Fuel-Target Lift & Coast (`assist/FuelSaveController.kt`):** Zero-alloc per-track braking map by `lapDistanceM`, speed-ranked lift zones, pace-budget allocator, defending/wet/SC/turning safety gates, and smooth lift ramp.
+- **Tire Save Shaping (`assist/PedalEngine.kt`):** Exit shaping (`absSteer + rearSlip`), temp-aware scaling, entry brake-release smoothing, optional steering smoothing, and Push threshold scaling (`trimThresholdScale`).
+- **Mode Multiplier Learner (`strategy/ModeMultiplierLearner.kt`):** Sliding window (`tyres.learner_window_laps`), `minPushSamples = 2`, keyed by `(gameId, mode, level)`, skips lap 1/partial/special/marker-excluded laps, returns `Float.NaN` when unmeasured.
+- **Tunables (`strategy/TunablesRegistry.kt`, `TuningJsonCodec.kt`):** Single source of truth for all tunables with `DefaultSource`, `AppliesWhen`, `safeWhileDriving`, car scope, favourites (max 8), undo/revert, and `tuning.json` sync.
+
+## Section 11: Upshift-Only Auto-Shifter, Forza Clutch Macro & Self-Audit
+- **`assist/ShiftLearner.kt`:** Per-car gear ratios (`rpm/speed`), power curves per `(fuelMix, ersDeploying)`, crossover RPM, Forza auto-learned fallback RPM, and running median press-to-gear delay.
+- **`assist/AutoShifter.kt`:** Upshift-only auto-shifter with throttle/speed/limiter/braking-zone/lockout/downshift-hold gates (manual press always wins), 5-phase Forza Manual-with-Clutch macro (`CLUTCH_LEAD`, `SHIFT_HOLD`, `WAIT_RELEASE`, `CLUTCH_RELEASE_RAMP`, `COOLDOWN`), manual downshift clutch intercept, calibration, stationary/pit test shift, Tire/Fuel Save RPM offsets, and **11G Self-Audit** (`shift_error = (P_after - P_before)/P_before`, pool N, dead band, bounded step/cooldown/range, oscillation damping, missed-shift suspend).
+- **`input/BindTable.kt` & `ui/ControlsScreen.kt`:** Driver inputs + Xbox output bindings (`applyOutputMask`, `missingForAutoShift`, `findConflicts`, `forzaDefaults`), PhysicalPad Learn capture, and 100ms Test press.

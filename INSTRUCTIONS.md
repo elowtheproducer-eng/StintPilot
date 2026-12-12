@@ -31,3 +31,5 @@ Read this file first before making any changes to the repository.
 - **Voice Bank independence:** Voice bank audio lives in a user-selected SAF folder independent of app version/package storage.
 - **Engineer proactively:** Do not just obey—if something can be engineered better, do it and explain what changed and why.
 - **HUD reads snapshots only:** UI code reads `StintHub.forecast` (immutable) and writes only `StintHub.mode`, `singlePlayerConfirmed` and the reset / reload request flags. All display text, thresholds and urgency live in `strategy/HudModel.kt` so they stay unit tested and shared with the voice callouts.
+
+- **Section 10 & 11 Pure-Kotlin & Zero-Alloc Rules:** `com.stintpilot.strategy.*` (including `TunablesRegistry`, `TuningJsonCodec`, `F1Reference`, `TyreAndPlanModel`, `MarkerStore`, `ProfileBackup`), `com.stintpilot.assist.*` (including `FuelSaveController`, `ShiftLearner`, `AutoShifter`), and `BindTable` must remain pure Kotlin with zero Android imports and zero per-tick heap allocations on `drift-input`. All tunables belong in `TunablesRegistry` and `tuning.json`; unmeasured mode multipliers must return `Float.NaN`.

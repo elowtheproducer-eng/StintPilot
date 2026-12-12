@@ -36,3 +36,11 @@ Section 8 analyzer additions: rejects mixed or unknown-game logs, prints per-lap
 Note: In F1 25 race-start logs where simulation time advances at ~54 fps (~90 ms/s slower than wall clock), `queue_growth_ms` now tracks simulation-clock drift up to 125 ms/s and re-anchors after 2 s of steady live packets.
 
 Section 9 note: F1 logs (`game=3`) can now emit `BRAKE_UNDERSTEER` (4) and `THR_UNDERSTEER` (8) in `brake_trim_cause` / `throttle_trim_cause` when F1 `slipFL..RR` telemetry shows front washout.
+
+## v4 Additions (Section 10F & Section 11F)
+- **Folder layout:** `Downloads/StintPilot/runs/<run_id>/` (3-tier fallback via `StorageHome`).
+- **Compressed multi-part CSV:** `stintpilot_packets_<stamp>_part<N>.csv.gz` (rotated every `log.csv_part_minutes`, default 30 min).
+- **New v4 CSV columns:** `run_id`, `session_uid`, `build_version`, `device_id`, `fc_mode_level`, `weather`, `track_temp_c`, `air_temp_c`, `total_laps`, `track_len_m`, `session_type`, `formula`, `session_time_left_s`, `pit_speed_limit`, `safety_car`, `session_length_raw`, `fuel_mix`, `fuel_cap_kg`, `max_gears`, `visual_compound`, `power_ice_w`, `power_mguk_w`, `ers_store_j`, `ers_deploy`, `ers_harv_mguk_j`, `ers_harv_mguh_j`, `ers_dep_lap_j`, `drs_allowed`, `drs_active`, `rev_lights_pct`, `engine_temp_c`, `brk_temp_*`, `tyre_in_temp_*`, `tyre_p_*`, `lap_dist_m`, `s1_ms`, `s2_ms`, `delta_front_s`, `delta_leader_s`, `delta_behind_s`, `sector`, `penalties_s`, `warnings`, `gb_dmg`, `eng_dmg`, `mguh_wear`, `es_wear`, `ce_wear`, `ice_wear`, `mguk_wear`, `tc_wear`, `eng_blown`, `eng_seized`, `tyre_set_idx`, `tyre_set_life`.
+- **Lazy raw & hex capture:** `stintpilot_raw_<stamp>.bin.gz` and `stintpilot_hex_<stamp>.txt` are opened lazily only when packets are written (zero 0-byte files).
+- **v4 events:** `marker ...`, `shift_upshift ...`, `shift_manual ...`, `shift_clutch ...`, `shift_audit ...`, `fuel_save ...`, `phone_health ...`.
+- **Batch analysis:** `python tools/analyze_batch.py <exports_or_runs_dir>` merges multi-part `.csv.gz` by `run_id`, excludes marker/special laps, and prints aggregated tables by compound, race length, mode/level, weather, coast decel, 11F/11G shift report, and soak health.

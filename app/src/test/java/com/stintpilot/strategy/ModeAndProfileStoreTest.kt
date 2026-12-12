@@ -47,50 +47,60 @@ class ModeAndProfileStoreTest {
         val learner = store.learner
         val game = "forza_motorsport"
 
-        // Before enough samples, defaults are used
-        assertEquals(StrategyMode.TIRE_SAVE.tireWearMult, learner.wearMult(game, StrategyMode.TIRE_SAVE), 1e-5f)
-        assertEquals(StrategyMode.FUEL_SAVE.fuelBurnMult, learner.fuelMult(game, StrategyMode.FUEL_SAVE), 1e-5f)
+        // Before enough samples, unmeasured returns NaN
+        assertTrue(learner.wearMultOrNaN(game, StrategyMode.TIRE_SAVE).isNaN())
+        assertTrue(learner.fuelMultOrNaN(game, StrategyMode.FUEL_SAVE).isNaN())
 
-        // Record 2 clean PUSH laps: 5% fuel, 8% tire wear per lap
+        // Lap 1 is always skipped
+        assertFalse(
+            learner.recordLap(
+                game,
+                StrategyMode.PUSH,
+                LapSummary(1, 92f, 3000f, fuelUsedPct = 5.0f, wearEndWorstPct = 8f,
+                    fuelClean = true, tireClean = true, counted = true, wearDeltaPct = 8.0f)
+            )
+        )
+
+        // Record 2 clean PUSH laps (laps 2 and 3): 5% fuel, 8% tire wear per lap
         repeat(2) { i ->
             assertTrue(
                 learner.recordLap(
                     game,
                     StrategyMode.PUSH,
-                    LapSummary(i + 1, 90f, 3000f, fuelUsedPct = 5.0f, wearEndWorstPct = (i + 1) * 8f,
+                    LapSummary(i + 2, 90f, 3000f, fuelUsedPct = 5.0f, wearEndWorstPct = (i + 2) * 8f,
                         fuelClean = true, tireClean = true, counted = true, wearDeltaPct = 8.0f)
                 )
             )
         }
 
-        // Record 2 clean TIRE_SAVE laps: 5.6% tire wear (ratio = 0.70 vs 0.82 default)
+        // Record 2 clean TIRE_SAVE laps (laps 4 and 5): 5.6% tire wear (ratio = 0.70)
         repeat(2) { i ->
             assertTrue(
                 learner.recordLap(
                     game,
                     StrategyMode.TIRE_SAVE,
-                    LapSummary(i + 3, 91f, 3000f, fuelUsedPct = 4.8f, wearEndWorstPct = 20f + i * 5.6f,
+                    LapSummary(i + 4, 91f, 3000f, fuelUsedPct = 4.8f, wearEndWorstPct = 20f + i * 5.6f,
                         fuelClean = true, tireClean = true, counted = true, wearDeltaPct = 5.6f)
                 )
             )
         }
 
-        val learnedWear = learner.wearMult(game, StrategyMode.TIRE_SAVE)
-        assertTrue("Expected learned wear mult < default 0.82, got $learnedWear", learnedWear < 0.82f)
+        val learnedWear = learner.wearMultOrNaN(game, StrategyMode.TIRE_SAVE)
+        assertTrue("Expected learned wear mult < 0.85, got $learnedWear", learnedWear < 0.85f)
 
-        // Dirty / uncounted lap does not update
+        // Dirty / uncounted / special lap does not update
         assertFalse(
             learner.recordLap(
                 game,
                 StrategyMode.TIRE_SAVE,
-                LapSummary(5, 40f, 500f, fuelUsedPct = 1f, wearEndWorstPct = 25f,
+                LapSummary(6, 40f, 500f, fuelUsedPct = 1f, wearEndWorstPct = 25f,
                     fuelClean = false, tireClean = false, counted = false, wearDeltaPct = 1f)
             )
         )
 
         // JSON round-trip preserves learned multipliers and sample counts
         val restored = GameProfileStore().apply { loadFromJsonString(store.toJsonString()) }
-        assertEquals(learnedWear, restored.learner.wearMult(game, StrategyMode.TIRE_SAVE), 1e-4f)
+        assertEquals(learnedWear, restored.learner.wearMultOrNaN(game, StrategyMode.TIRE_SAVE), 1e-4f)
         assertEquals(2, restored.learner.wearSampleCount(game, StrategyMode.TIRE_SAVE))
     }
 
